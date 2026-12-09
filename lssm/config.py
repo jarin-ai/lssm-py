@@ -48,6 +48,7 @@ class Paths:
     scripts_config_file: Path
     log_dir: Path
     log_file: Path
+    prefs_file: Path
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,7 @@ def resolve_paths(config: str | None = None,
         scripts_config_file=scripts_file,
         log_dir=log_dir,
         log_file=log_file,
+        prefs_file=config_dir / "lssm-gui.conf",
     )
 
 

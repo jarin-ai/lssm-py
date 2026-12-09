@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from lssm import fsutil, services
+from lssm import fsutil, prefs, services
 from lssm.audit import AuditLog
 from lssm.config import parse_args, resolve_paths
 from lssm.scripts import (ElevationError, ScriptStore, build_run_argv, invalid_name_reason,
@@ -293,6 +293,57 @@ class FsutilTests(TmpDirTest):
         with mock.patch("os.geteuid", return_value=1000), mock.patch("os.chown") as chown:
             fsutil.write_text(home / "a" / "b.conf", "x\n")
         chown.assert_not_called()
+
+
+class PrefsTests(TmpDirTest):
+    def test_default_prefs_path(self) -> None:
+        p = resolve_paths(config=str(self.tmp / "svc.conf"))
+        self.assertEqual(p.prefs_file, p.config_dir / "lssm-gui.conf")
+
+    def test_parse(self) -> None:
+        self.assertEqual(prefs.parse_prefs("").theme, prefs.THEME_SYSTEM)
+        self.assertEqual(prefs.parse_prefs("# c\n theme = Dark \n").theme, prefs.THEME_DARK)
+        self.assertEqual(prefs.parse_prefs("theme=purple\nbogus line\n").theme, prefs.THEME_SYSTEM)
+
+    def test_load_missing_and_round_trip(self) -> None:
+        path = self.tmp / "cfg" / "lssm-gui.conf"
+        self.assertEqual(prefs.load_prefs(path), prefs.Preferences())
+        prefs.save_prefs(path, prefs.Preferences().with_theme(prefs.THEME_LIGHT))
+        self.assertEqual(prefs.load_prefs(path).theme, prefs.THEME_LIGHT)
+
+    def test_is_dark_name(self) -> None:
+        for name in ("Adwaita-dark", "Mint-Y-Dark-Orange", "Mint-L-Darker-Teal", "Arc-Dark"):
+            self.assertTrue(prefs.is_dark_name(name), name)
+        for name in ("Adwaita", "Mint-Y-Orange", "Darkly", "HighContrast"):
+            self.assertFalse(prefs.is_dark_name(name), name)
+
+    def test_variants(self) -> None:
+        names = {"Adwaita", "Adwaita-dark", "Mint-Y-Orange", "Mint-Y-Dark-Orange",
+                 "Mint-L-Teal", "Mint-L-Darker-Teal", "Yaru-blue", "Yaru-blue-dark"}
+        exists = names.__contains__
+        self.assertEqual(prefs.light_variant("Adwaita-dark", exists), "Adwaita")
+        self.assertEqual(prefs.light_variant("Mint-Y-Dark-Orange", exists), "Mint-Y-Orange")
+        self.assertEqual(prefs.light_variant("Mint-L-Darker-Teal", exists), "Mint-L-Teal")
+        self.assertIsNone(prefs.light_variant("Mint-Y-Orange", exists))
+        self.assertIsNone(prefs.light_variant("Foo-dark", exists))
+        self.assertEqual(prefs.dark_variant("Mint-Y-Orange", exists), "Mint-Y-Dark-Orange")
+        self.assertEqual(prefs.dark_variant("Yaru-blue", exists), "Yaru-blue-dark")
+        self.assertEqual(prefs.dark_variant("Adwaita", exists), "Adwaita-dark")
+        self.assertIsNone(prefs.dark_variant("Adwaita-dark", exists))
+        self.assertIsNone(prefs.dark_variant("Unknown", exists))
+
+    def test_theme_files(self) -> None:
+        dirs = prefs.theme_dirs(str(self.tmp / "data"), str(self.tmp / "home"), [str(self.tmp / "sys")])
+        css = self.tmp / "sys" / "themes" / "Foo" / "gtk-3.0"
+        css.mkdir(parents=True)
+        (css / "gtk.css").write_text("")
+        self.assertTrue(prefs.theme_exists("Foo", dirs))
+        self.assertTrue(prefs.theme_exists("Adwaita", dirs))
+        self.assertFalse(prefs.theme_exists("Bar", dirs))
+        self.assertFalse(prefs.has_dark_variant("Foo", dirs))
+        (css / "gtk-dark.css").write_text("")
+        self.assertTrue(prefs.has_dark_variant("Foo", dirs))
+        self.assertTrue(prefs.has_dark_variant("Adwaita", dirs))
 
 
 if __name__ == "__main__":

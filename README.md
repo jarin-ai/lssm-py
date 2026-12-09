@@ -15,6 +15,7 @@ A GTK 3 desktop app (Python) for monitoring, managing, and inspecting `systemd` 
 | Search | `f`: case-insensitive filter on name and description/path | Search bar (`f`, `/`, Ctrl+F) that filters both views live |
 | Clear config and logs | `c`, with a prompt | Same. The dialog lists the exact files that will be deleted |
 | Audit log | `[time] ACTION=… TARGET=… RESULT=… DETAILS=…` | Identical format and file |
+| Theme | Follows the terminal | **Follow System**, **Light**, or **Dark** in the main menu, saved in `~/.config/service_manager/lssm-gui.conf`. *Follow System* uses the desktop's GTK theme and also honors the desktop-wide dark style preference (XDG portal `color-scheme`, as on GNOME 42+). *Light* and *Dark* use the theme's light or dark variant, switching to a sibling theme such as `Mint-Y-Dark-Orange` when the theme has no built-in dark stylesheet |
 | Help | `h` cheat sheet | Keyboard Shortcuts window (`h`, F1) and an About dialog showing the paths in use |
 
 ## Requirements
@@ -108,12 +109,14 @@ Single-letter shortcuts work whenever the text cursor is not in a text field.
 lssm-gui            launcher script
 lssm/
   config.py         CLI parsing and config/log path resolution
+  prefs.py          GUI preferences file and theme-variant lookup (no GTK)
   audit.py          audit log (same format as lssm-tui)
   services.py       systemctl/ps queries, pinned services, actions (no GTK)
   scripts.py        scripts.conf parsing and editing (no GTK)
   ui/app.py         Gtk.Application: accelerators, CSS, shortcuts, about
   ui/window.py      main window (services and scripts views)
   ui/dialogs.py     confirm, log/status viewer, script editor, script runner
+  ui/theme.py       applies the light / dark / system theme to GTK
 tests/test_core.py  unit tests for the non-GUI core
 ```
 
