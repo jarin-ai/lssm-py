@@ -50,6 +50,7 @@ SHORTCUTS = [
     ]),
     ("Scripts", [
         ("Return", "Run the selected script"),
+        ("<Shift>Return", "Run the selected script as administrator (sudo)"),
         ("a", "Add a script"),
         ("x Delete", "Remove the script from config"),
     ]),

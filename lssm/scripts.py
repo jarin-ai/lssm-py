@@ -6,6 +6,7 @@ Mirrors ``source.d/09_scripts.sh`` of lssm-tui.
 from __future__ import annotations
 
 import os
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,6 +33,31 @@ def normalize_path(path: str, home: Path) -> str:
         return os.path.realpath(path)
     except (OSError, ValueError):
         return path
+
+
+class ElevationError(RuntimeError):
+    """The script cannot be run as administrator (e.g. ``sudo`` is missing)."""
+
+
+def build_run_argv(path: str, as_admin: bool = False, *,
+                   euid: int | None = None, which=shutil.which) -> list[str]:
+    """Command line that runs the script at ``path`` with bash.
+
+    With ``as_admin`` the script runs through ``sudo``, which asks for the
+    password in the terminal.  When the app already runs as root, sudo is
+    not needed and the script runs directly.
+    """
+    bash = which("bash") or "/bin/bash"
+    if not as_admin:
+        return [bash, path]
+    if euid is None:
+        euid = os.geteuid()
+    if euid == 0:
+        return [bash, path]
+    sudo = which("sudo")
+    if not sudo:
+        raise ElevationError("sudo is not installed")
+    return [sudo, "--", bash, path]
 
 
 def parse_scripts(text: str) -> list[Script]:
@@ -124,12 +150,14 @@ class ScriptStore:
             return list(self.scripts)
         return [s for s in self.scripts if q in s.name.lower() or q in s.path.lower()]
 
-    def log_run(self, name: str, exit_code: int | None, note: str = "") -> None:
+    def log_run(self, name: str, exit_code: int | None, note: str = "",
+                as_admin: bool = False) -> None:
+        suffix = " (as root via sudo)" if as_admin else ""
         if note:
-            self.audit.log("SCRIPT_RUN", name, "FAILURE", note)
+            self.audit.log("SCRIPT_RUN", name, "FAILURE", note + suffix)
         else:
             result = "SUCCESS" if exit_code == 0 else "FAILURE"
-            self.audit.log("SCRIPT_RUN", name, result, f"exit code {exit_code}")
+            self.audit.log("SCRIPT_RUN", name, result, f"exit code {exit_code}{suffix}")
 
     def delete_config(self) -> None:
         try:

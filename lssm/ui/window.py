@@ -145,6 +145,7 @@ class MainWindow(Gtk.ApplicationWindow):
             "svc-logs": a("svc-logs", self.on_svc_logs),
             "svc-status": a("svc-status", self.on_svc_status),
             "script-run": a("script-run", self.on_script_run),
+            "script-run-admin": a("script-run-admin", lambda: self.on_script_run(as_admin=True)),
             "script-add": a("script-add", self.on_script_add),
             "script-edit": a("script-edit", self.on_script_edit),
             "script-remove": a("script-remove", self.on_script_remove),
@@ -371,6 +372,7 @@ class MainWindow(Gtk.ApplicationWindow):
         tv = Gtk.TreeView(model=self.scr_model, enable_search=False)
         tv.get_selection().connect("changed", lambda *_: self._on_script_selected())
         tv.connect("row-activated", lambda *_: self.on_script_run())
+        tv.connect("key-press-event", self._on_scripts_key_press)
         tv.connect("button-press-event", self._on_list_button_press)
         tv.connect("popup-menu", lambda w: self._popup_context_menu(w, None))
         self.scr_view = tv
@@ -416,7 +418,14 @@ class MainWindow(Gtk.ApplicationWindow):
         run_btn, _, _ = _icon_button("media-playback-start-symbolic", "Run",
                                      "Run the selected script (Enter)", "win.script-run")
         run_btn.get_style_context().add_class("suggested-action")
-        bar.pack_start(run_btn)
+        admin_btn, _, _ = _icon_button("dialog-password-symbolic", "Run as Admin",
+                                       "Run the selected script as administrator with sudo "
+                                       "(Shift+Enter)", "win.script-run-admin")
+        run_group = Gtk.Box()
+        run_group.get_style_context().add_class("linked")
+        run_group.pack_start(run_btn, False, False, 0)
+        run_group.pack_start(admin_btn, False, False, 0)
+        bar.pack_start(run_group)
         add, _, _ = _icon_button("list-add-symbolic", "Add…", "Add a script (a)", "win.script-add")
         edit, _, _ = _icon_button("document-edit-symbolic", "Edit…", "Edit the selected script",
                                   "win.script-edit")
@@ -794,7 +803,7 @@ class MainWindow(Gtk.ApplicationWindow):
             self.btn_pin_lbl.set_text("Unpin" if self.services.is_pinned(name) else "Pin")
 
         has_script = hasattr(self, "scr_view") and self.selected_script() is not None
-        for key in ("script-run", "script-edit", "script-remove"):
+        for key in ("script-run", "script-run-admin", "script-edit", "script-remove"):
             self.act[key].set_enabled(has_script)
 
     # ------------------------------------------------------------------
@@ -1003,7 +1012,7 @@ class MainWindow(Gtk.ApplicationWindow):
     # ------------------------------------------------------------------
     # Script actions
     # ------------------------------------------------------------------
-    def on_script_run(self) -> None:
+    def on_script_run(self, as_admin: bool = False) -> None:
         script = self.selected_script()
         if script is None:
             return
@@ -1013,16 +1022,19 @@ class MainWindow(Gtk.ApplicationWindow):
             existing.dialog.present()
             self.set_status(f"Script '{script.name}' is already running.", "warning")
             return
-        self.set_status(f"Running script '{script.name}'…", "info")
+        how = " as root (sudo)" if as_admin else ""
+        self.set_status(f"Running script '{script.name}'{how}…", "info")
         existing = self._run_dialogs.get(script.name)
         if existing is not None:  # reuse the finished window instead of opening a second one
             existing.script = Script(script.name, script.path)
+            existing.as_admin = as_admin
             existing.header.set_subtitle(script.path)
             existing.dialog.present()
             existing.start()
             return
         runner = dialogs.ScriptRunDialog(self, Script(script.name, script.path), self.scripts,
-                                         self._on_script_finished, self.is_script_running)
+                                         self._on_script_finished, self.is_script_running,
+                                         as_admin=as_admin)
         self._run_dialogs[script.name] = runner
         runner.dialog.connect("destroy", lambda *_: self._run_dialogs.pop(script.name, None)
                               if self._run_dialogs.get(script.name) is runner else None)
@@ -1046,8 +1058,20 @@ class MainWindow(Gtk.ApplicationWindow):
             runner.terminate()
         return True
 
-    def _on_script_finished(self, script: Script, code: int | None, note: str) -> None:
-        self.scripts.log_run(script.name, code, note)
+    def _on_scripts_key_press(self, _view: Gtk.Widget, event: Gdk.EventKey) -> bool:
+        """Shift+Enter in the scripts list runs the script as administrator."""
+        mods = event.state & Gtk.accelerator_get_default_mod_mask()
+        if (event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter, Gdk.KEY_ISO_Enter)
+                and mods == Gdk.ModifierType.SHIFT_MASK):
+            action = self.act["script-run-admin"]
+            if action.get_enabled():
+                action.activate(None)
+            return True
+        return False
+
+    def _on_script_finished(self, script: Script, code: int | None, note: str,
+                            as_admin: bool = False) -> None:
+        self.scripts.log_run(script.name, code, note, as_admin)
         if note == dialogs.TERMINATED_NOTE:
             self.set_status(f"Script '{script.name}' was terminated.", "warning")
         elif note:
@@ -1132,6 +1156,7 @@ class MainWindow(Gtk.ApplicationWindow):
             if self.selected_script() is not None:
                 top = Gio.Menu()
                 top.append("Run", "win.script-run")
+                top.append("Run as Administrator", "win.script-run-admin")
                 top.append("Edit…", "win.script-edit")
                 top.append("Remove", "win.script-remove")
                 menu.append_section(None, top)

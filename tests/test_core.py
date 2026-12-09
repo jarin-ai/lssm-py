@@ -11,7 +11,8 @@ from unittest import mock
 from lssm import fsutil, services
 from lssm.audit import AuditLog
 from lssm.config import parse_args, resolve_paths
-from lssm.scripts import ScriptStore, invalid_name_reason, normalize_path, parse_scripts
+from lssm.scripts import (ElevationError, ScriptStore, build_run_argv, invalid_name_reason,
+                          normalize_path, parse_scripts)
 from lssm.services import ServiceStore, parse_show_output, past_tense
 
 
@@ -219,6 +220,35 @@ class ScriptTests(TmpDirTest):
         self.assertIn('RESULT="SUCCESS" DETAILS="exit code 0"', lines[0])
         self.assertIn('RESULT="FAILURE" DETAILS="exit code 2"', lines[1])
         self.assertIn('DETAILS="file not found"', lines[2])
+
+    def test_log_run_as_admin(self) -> None:
+        store = ScriptStore(self.tmp / "scripts.conf", self.audit)
+        store.log_run("a", 0, as_admin=True)
+        store.log_run("a", None, "sudo is not installed", as_admin=True)
+        lines = self.log_lines()
+        self.assertIn('RESULT="SUCCESS" DETAILS="exit code 0 (as root via sudo)"', lines[0])
+        self.assertIn('RESULT="FAILURE" DETAILS="sudo is not installed (as root via sudo)"', lines[1])
+
+
+class RunArgvTests(unittest.TestCase):
+    @staticmethod
+    def which(name: str) -> str | None:
+        return {"bash": "/usr/bin/bash", "sudo": "/usr/bin/sudo"}.get(name)
+
+    def test_normal_run(self) -> None:
+        self.assertEqual(build_run_argv("/s.sh", which=self.which), ["/usr/bin/bash", "/s.sh"])
+
+    def test_admin_run_uses_sudo(self) -> None:
+        self.assertEqual(build_run_argv("/s.sh", True, euid=1000, which=self.which),
+                         ["/usr/bin/sudo", "--", "/usr/bin/bash", "/s.sh"])
+
+    def test_admin_run_as_root_skips_sudo(self) -> None:
+        self.assertEqual(build_run_argv("/s.sh", True, euid=0, which=self.which),
+                         ["/usr/bin/bash", "/s.sh"])
+
+    def test_admin_run_without_sudo(self) -> None:
+        with self.assertRaises(ElevationError):
+            build_run_argv("/s.sh", True, euid=1000, which=lambda n: None)
 
 
 class FsutilTests(TmpDirTest):

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import signal
 import subprocess
 import threading
@@ -24,7 +23,8 @@ except (ValueError, ImportError):
     Vte = None
     HAVE_VTE = False
 
-from ..scripts import Script, ScriptStore, invalid_name_reason, normalize_path  # noqa: E402
+from ..scripts import (ElevationError, Script, ScriptStore, build_run_argv,  # noqa: E402
+                       invalid_name_reason, normalize_path)
 
 
 def run_in_thread(work: Callable[[], object], done: Callable[[object, BaseException | None], None]) -> None:
@@ -357,13 +357,19 @@ def _exit_code(wait_status: int) -> int:
 
 
 class ScriptRunDialog:
-    """Runs ``bash <path>`` in an embedded terminal and reports the exit code."""
+    """Runs ``bash <path>`` in an embedded terminal and reports the exit code.
+
+    With ``as_admin`` the script runs through ``sudo``; the password prompt
+    appears in the embedded terminal.
+    """
 
     def __init__(self, parent: Gtk.Window, script: Script, store: ScriptStore,
-                 on_finished: Callable[[Script, int | None, str], None],
-                 is_running: Callable[[str], bool] | None = None) -> None:
+                 on_finished: Callable[[Script, int | None, str, bool], None],
+                 is_running: Callable[[str], bool] | None = None,
+                 as_admin: bool = False) -> None:
         self.script = script
         self.store = store
+        self.as_admin = as_admin
         self.on_finished = on_finished
         self.is_running = is_running  # is this path already running in another window?
         self.pid: int | None = None
@@ -371,7 +377,7 @@ class ScriptRunDialog:
         self._stop_requested = False
         self._proc: subprocess.Popen | None = None
 
-        self.dialog, header = _header_dialog(parent, f"Running: {script.name}", script.path)
+        self.dialog, header = _header_dialog(parent, self._title("Running"), script.path)
         self.header = header
         self.dialog.set_default_size(900, 560)
         self.dialog.connect("delete-event", self._on_delete)
@@ -424,10 +430,14 @@ class ScriptRunDialog:
         self.start()
 
     # -- lifecycle --------------------------------------------------------
+    def _title(self, state: str) -> str:
+        return f"{state} as root: {self.script.name}" if self.as_admin else f"{state}: {self.script.name}"
+
     def _set_running(self, running: bool) -> None:
         self.running = running
         self.stop_btn.set_visible(running)
         self.again_btn.set_visible(not running)
+        self.running_lbl.set_text("● running as root" if self.as_admin else "● running")
         self.running_lbl.set_visible(running)
         if running:
             self.result_bar.hide()
@@ -451,13 +461,20 @@ class ScriptRunDialog:
             self.again_btn.set_visible(False)
             self._show_result(f"Error: Script file not found: {self.script.path}",
                               Gtk.MessageType.ERROR)
-            self.on_finished(self.script, None, "file not found")
+            self.on_finished(self.script, None, "file not found", self.as_admin)
             return
 
-        bash = shutil.which("bash") or "/bin/bash"
-        argv = [bash, self.script.path]
+        try:
+            argv = build_run_argv(self.script.path, self.as_admin)
+        except ElevationError as exc:
+            self._fail_before_start(str(exc))
+            return
+        if self.terminal is None and os.path.basename(argv[0]) == "sudo":
+            # sudo needs a terminal to ask for the password.
+            self._fail_before_start("running as administrator needs VTE (gir1.2-vte-2.91)")
+            return
         self._set_running(True)
-        self.header.set_title(f"Running: {self.script.name}")
+        self.header.set_title(self._title("Running"))
         if self.terminal is not None:
             self.terminal.reset(True, True)
             self.terminal.spawn_async(
@@ -476,13 +493,19 @@ class ScriptRunDialog:
             self.pid = self._proc.pid
             threading.Thread(target=self._pump_output, args=(self._proc,), daemon=True).start()
 
+    def _fail_before_start(self, note: str) -> None:
+        self._set_running(False)
+        self.header.set_title(self._title("Not started"))
+        self._show_result(f"Error: {note}", Gtk.MessageType.ERROR)
+        self.on_finished(self.script, None, note, self.as_admin)
+
     def _on_spawned(self, _terminal, pid: int, error, *_user) -> None:
         if error is not None or pid < 0:
             self._finish(None, f"failed to start: {error.message if error else 'unknown error'}")
             return
         self.pid = pid
         if self._stop_requested:  # Stop / close happened before the spawn completed
-            self._kill(pid)
+            self._signal_stop(pid)
 
     def _on_child_exited(self, _terminal, status: int) -> None:
         self._finish(_exit_code(status))
@@ -510,7 +533,7 @@ class ScriptRunDialog:
         self.pid = None
         self._proc = None
         self._set_running(False)
-        self.header.set_title(f"Finished: {self.script.name}")
+        self.header.set_title(self._title("Finished"))
         if note == TERMINATED_NOTE:
             self._show_result("Script was terminated.", Gtk.MessageType.WARNING)
         elif note:
@@ -519,25 +542,39 @@ class ScriptRunDialog:
             self._show_result("Script finished (exit 0).", Gtk.MessageType.INFO)
         else:
             self._show_result(f"Script exited with code {code}.", Gtk.MessageType.WARNING)
-        self.on_finished(self.script, code, note)
+        self.on_finished(self.script, code, note, self.as_admin)
         return False
 
     @staticmethod
-    def _kill(pid: int) -> None:
+    def _kill(pid: int) -> bool:
+        """SIGTERM the child's process group; False if it could not be signalled."""
         try:
             os.killpg(pid, signal.SIGTERM)  # child is a session leader
+            return True
         except OSError:
             try:
                 os.kill(pid, signal.SIGTERM)
+                return True
             except OSError:
-                pass
+                return False
+
+    def _signal_stop(self, pid: int) -> None:
+        if self._kill(pid) or self.terminal is None:
+            return
+        # sudo runs as root, so a normal user may not signal it (EPERM).  Type
+        # Ctrl+C into the terminal instead: sudo relays SIGINT to the script,
+        # and it also cancels a pending password prompt.
+        try:
+            self.terminal.feed_child(b"\x03")
+        except TypeError:  # VTE < 0.52 takes (text, length)
+            self.terminal.feed_child("\x03", 1)
 
     def stop(self) -> None:
         if not self.running:
             return
         self._stop_requested = True
         if self.pid is not None:
-            self._kill(self.pid)
+            self._signal_stop(self.pid)
 
     def terminate(self) -> None:
         """Stop the script and report it now (used when the window or app closes)."""

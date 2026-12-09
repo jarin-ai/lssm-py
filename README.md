@@ -11,7 +11,7 @@ A GTK 3 desktop app (Python) for monitoring, managing, and inspecting `systemd` 
 | Confirmation before `stop` / `disable` | `[y/N]` prompt | Dialog |
 | Live metrics | CPU %, memory, and PID in the info bar (toggle with `d`) | CPU, memory, and PID columns (toggle with `d`), plus a details panel showing description, state, and metrics together. Optional auto-refresh every 5 s |
 | Inspection | Modals for `journalctl -u` (last 30 lines) and `systemctl status` | Resizable viewers with reload (F5), adjustable journal line count, a *Follow* mode, and error/warning highlighting |
-| User scripts | Add, remove, and run `.sh` files stored in `scripts.conf` | Add with a file chooser, edit (including rename), remove. Missing files are flagged. Scripts run in an embedded **interactive terminal** (VTE), with the exit code reported and Stop / Run Again buttons |
+| User scripts | Add, remove, and run `.sh` files stored in `scripts.conf` | Add with a file chooser, edit (including rename), remove. Missing files are flagged. Scripts run in an embedded **interactive terminal** (VTE), with the exit code reported and Stop / Run Again buttons. **Run as Admin** (Shift+Enter) runs a script as root through `sudo`, which asks for your password in that terminal |
 | Search | `f`: case-insensitive filter on name and description/path | Search bar (`f`, `/`, Ctrl+F) that filters both views live |
 | Clear config and logs | `c`, with a prompt | Same. The dialog lists the exact files that will be deleted |
 | Audit log | `[time] ACTION=… TARGET=… RESULT=… DETAILS=…` | Identical format and file |
@@ -23,6 +23,7 @@ A GTK 3 desktop app (Python) for monitoring, managing, and inspecting `systemd` 
 - Python ≥ 3.9 with PyGObject and GTK 3
 - Optional but recommended: VTE 2.91, for interactive script runs. Without it, script output is still streamed, but scripts can't read input.
 - polkit (and `pkexec`), for starting, stopping, enabling, and disabling services as a normal user
+- `sudo` and VTE, for running scripts as administrator (not needed when the app itself runs as root)
 
 On Debian/Ubuntu:
 
@@ -90,6 +91,7 @@ Single-letter shortcuts work whenever the text cursor is not in a text field.
 | `a` | Pin the service / add a script |
 | `x`, Delete | Unpin the service / remove the script |
 | Enter, double-click | Service: show `systemctl status`. Script: run it |
+| Shift+Enter | Run the script as administrator (`sudo`) |
 | Ctrl+Enter | Start or stop the service |
 | Ctrl+R | Restart the service |
 | Ctrl+E | Enable or disable the service |
@@ -126,3 +128,4 @@ python3 -m unittest discover -s tests -t .
 - Pressing Enter on a service opens its status instead of running the highlighted action button. Actions are explicit buttons with shortcuts, which makes accidental stops less likely.
 - Removing a script from the list asks for confirmation. The script file itself is never deleted.
 - Service actions that are dismissed at the password prompt are logged with `RESULT="CANCELLED"`.
+- Scripts can also be run as administrator (`sudo`). The run is logged as a normal `SCRIPT_RUN` entry with `(as root via sudo)` appended to `DETAILS`. Stop sends Ctrl+C to the terminal, because a normal user cannot signal the root-owned `sudo` process directly.
