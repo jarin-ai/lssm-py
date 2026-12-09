@@ -1,42 +1,97 @@
-"""GUI preferences (``lssm-gui.conf``) and GTK theme-name helpers.
+"""GUI settings (``lssm-gui.conf``) and GTK theme-name helpers.
 
-Preferences live in their own ``key=value`` file so the config files shared
-with lssm-tui stay untouched.  Everything here is GTK-independent so it can be
-unit tested; the GTK side lives in :mod:`lssm.ui.theme`.
+Settings live in their own ``key=value`` file next to ``services.conf`` and
+``scripts.conf``, so the files shared with lssm-tui stay untouched.
+Everything here is GTK-independent so it can be unit tested; the GTK side
+lives in :mod:`lssm.ui.theme`.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
 from typing import Callable, Iterable
 
 from . import fsutil
+
+PREFS_FILENAME = "lssm-gui.conf"
 
 THEME_SYSTEM = "system"
 THEME_LIGHT = "light"
 THEME_DARK = "dark"
 THEMES = (THEME_SYSTEM, THEME_LIGHT, THEME_DARK)
 
+JOURNAL_LINES_RANGE = (10, 100000)
+WINDOW_SIZE_RANGE = (320, 16384)
+
+_TRUE = {"1", "true", "yes", "on"}
+_FALSE = {"0", "false", "no", "off"}
+
 
 @dataclass(frozen=True)
 class Preferences:
     theme: str = THEME_SYSTEM
+    show_resources: bool = True
+    auto_refresh: bool = False
+    journal_lines: int = 30
+    window_width: int = 1040
+    window_height: int = 680
+    window_maximized: bool = False
 
-    def with_theme(self, theme: str) -> "Preferences":
-        return replace(self, theme=theme if theme in THEMES else THEME_SYSTEM)
+    def normalized(self) -> "Preferences":
+        """Copy with out-of-range values replaced by defaults or clamped."""
+        default = Preferences()
+
+        def clamp(value: int, bounds: tuple[int, int]) -> int:
+            return max(bounds[0], min(bounds[1], value))
+
+        return replace(
+            self,
+            theme=self.theme if self.theme in THEMES else default.theme,
+            journal_lines=clamp(self.journal_lines, JOURNAL_LINES_RANGE),
+            window_width=clamp(self.window_width, WINDOW_SIZE_RANGE),
+            window_height=clamp(self.window_height, WINDOW_SIZE_RANGE),
+        )
+
+
+_TYPES = {f.name: f.type for f in fields(Preferences)}
+
+
+def _convert(kind: str, raw: str):
+    """Parse ``raw`` as ``kind`` (field annotation string); None if invalid."""
+    if kind == "bool":
+        low = raw.lower()
+        return True if low in _TRUE else False if low in _FALSE else None
+    if kind == "int":
+        try:
+            return int(raw)
+        except ValueError:
+            return None
+    return raw.lower()
 
 
 def parse_prefs(text: str) -> Preferences:
-    prefs = Preferences()
+    values: dict[str, object] = {}
     for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
-        key, value = (part.strip() for part in line.split("=", 1))
-        if key == "theme":
-            prefs = prefs.with_theme(value.lower())
-    return prefs
+        key, raw = line.split("=", 1)
+        key, raw = key.strip(), raw.split("#", 1)[0].strip()  # allow trailing comments
+        if key in _TYPES:
+            value = _convert(_TYPES[key], raw)
+            if value is not None:
+                values[key] = value
+    return Preferences(**values).normalized()
+
+
+def format_prefs(prefs: Preferences) -> str:
+    lines = ["# lssm-gui settings (written by the application)"]
+    for key, value in asdict(prefs).items():
+        if isinstance(value, bool):
+            value = "true" if value else "false"
+        lines.append(f"{key}={value}")
+    return "\n".join(lines) + "\n"
 
 
 def load_prefs(path: Path) -> Preferences:
@@ -47,7 +102,27 @@ def load_prefs(path: Path) -> Preferences:
 
 
 def save_prefs(path: Path, prefs: Preferences) -> None:
-    fsutil.write_text(path, f"# lssm-gui preferences\ntheme={prefs.theme}\n")
+    fsutil.write_text(path, format_prefs(prefs))
+
+
+class PrefsStore:
+    """Current settings plus write-through persistence."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.prefs = load_prefs(path)
+
+    def update(self, **changes) -> str | None:
+        """Apply and save ``changes``; returns an error message if saving failed."""
+        new = replace(self.prefs, **changes).normalized()
+        if new == self.prefs:
+            return None
+        self.prefs = new
+        try:
+            save_prefs(self.path, new)
+        except OSError as exc:
+            return f"cannot save settings to {self.path}: {exc}"
+        return None
 
 
 # ----------------------------------------------------------------------

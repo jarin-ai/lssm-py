@@ -10,7 +10,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from .. import APP_ID, APP_NAME, __version__  # noqa: E402
 from ..config import Options  # noqa: E402
-from ..prefs import THEMES, load_prefs, save_prefs  # noqa: E402
+from ..prefs import THEMES, PrefsStore  # noqa: E402
 from .theme import ThemeManager  # noqa: E402
 from .window import MainWindow  # noqa: E402
 
@@ -86,7 +86,7 @@ class Application(Gtk.Application):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)
         self.options = options
         self.window: MainWindow | None = None
-        self.prefs = load_prefs(options.paths.prefs_file)
+        self.settings = PrefsStore(options.paths.prefs_file)
         self.theme: ThemeManager | None = None
 
     def do_startup(self) -> None:
@@ -94,9 +94,9 @@ class Application(Gtk.Application):
         Gtk.Window.set_default_icon_name("preferences-system")
 
         self.theme = ThemeManager()
-        self.theme.set_mode(self.prefs.theme)
+        self.theme.set_mode(self.settings.prefs.theme)
         theme_action = Gio.SimpleAction.new_stateful(
-            "theme", GLib.VariantType.new("s"), GLib.Variant.new_string(self.prefs.theme))
+            "theme", GLib.VariantType.new("s"), GLib.Variant.new_string(self.settings.prefs.theme))
         theme_action.connect("change-state", self._on_theme_changed)
         self.add_action(theme_action)
 
@@ -115,7 +115,7 @@ class Application(Gtk.Application):
 
     def do_activate(self) -> None:
         if self.window is None:
-            self.window = MainWindow(self, self.options)
+            self.window = MainWindow(self, self.options, self.settings)
         self.window.present()
 
     def _on_quit(self, *_a) -> None:
@@ -131,12 +131,10 @@ class Application(Gtk.Application):
             return
         action.set_state(value)
         self.theme.set_mode(theme)
-        self.prefs = self.prefs.with_theme(theme)
-        try:
-            save_prefs(self.options.paths.prefs_file, self.prefs)
-        except OSError as exc:
-            if self.window is not None:
-                self.window.set_status(f"Error: cannot save preferences: {exc}", "error")
+        if self.window is not None:
+            self.window.save_setting(theme=theme)
+        else:
+            self.settings.update(theme=theme)
 
     def _on_shortcuts(self, *_a) -> None:
         build_shortcuts_window(self.window).show_all()
@@ -150,7 +148,7 @@ class Application(Gtk.Application):
                 "Monitor, manage, inspect and log systemd services, and manage and run user scripts.\n\n"
                 f"Pinned services: {paths.config_file}\n"
                 f"Scripts: {paths.scripts_config_file}\n"
-                f"Preferences: {paths.prefs_file}\n"
+                f"Settings: {paths.prefs_file}\n"
                 f"Audit log: {paths.log_file}"
                 + (" (disabled)" if self.options.no_log else "")
             ),

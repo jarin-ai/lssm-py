@@ -87,8 +87,10 @@ class TextViewerDialog:
 
     def __init__(self, parent: Gtk.Window, title: str, subtitle: str,
                  loader: Callable[[int], str], with_lines: bool = False,
-                 default_lines: int = 30, scroll_to_end: bool = False) -> None:
+                 default_lines: int = 30, scroll_to_end: bool = False,
+                 on_lines_changed: Callable[[int], None] | None = None) -> None:
         self.loader = loader
+        self.on_lines_changed = on_lines_changed
         self.scroll_to_end = scroll_to_end
         self._follow_id = 0
         self._loading = False
@@ -118,7 +120,7 @@ class TextViewerDialog:
             self.lines_spin = Gtk.SpinButton.new_with_range(10, 100000, 10)
             self.lines_spin.set_value(default_lines)
             self.lines_spin.set_tooltip_text("Number of journal lines to show")
-            self.lines_spin.connect("value-changed", lambda *_: self.reload())
+            self.lines_spin.connect("value-changed", self._on_lines_changed)
             box = Gtk.Box(spacing=6)
             box.pack_start(Gtk.Label(label="Lines"), False, False, 0)
             box.pack_start(self.lines_spin, False, False, 0)
@@ -142,6 +144,11 @@ class TextViewerDialog:
         area.set_border_width(0)
         area.pack_start(scrolled, True, True, 0)
         self.dialog.show_all()
+        self.reload()
+
+    def _on_lines_changed(self, *_a) -> None:
+        if self.on_lines_changed is not None:
+            self.on_lines_changed(self._lines())
         self.reload()
 
     def _lines(self) -> int:

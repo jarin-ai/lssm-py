@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import APP_NAME, __version__
+from .prefs import PREFS_FILENAME
 
 _EPILOG = """\
 Keyboard shortcuts (when the text cursor is not in a text field):
@@ -99,7 +100,8 @@ def resolve_paths(config: str | None = None,
         scripts_config_file=scripts_file,
         log_dir=log_dir,
         log_file=log_file,
-        prefs_file=config_dir / "lssm-gui.conf",
+        # GUI settings live next to services.conf, like scripts.conf.
+        prefs_file=config_file.parent / PREFS_FILENAME,
     )
 
 

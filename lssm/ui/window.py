@@ -13,6 +13,7 @@ from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 from .. import APP_NAME  # noqa: E402
 from .. import fsutil  # noqa: E402
 from ..config import Options  # noqa: E402
+from ..prefs import PrefsStore  # noqa: E402
 from ..scripts import Script, ScriptStore  # noqa: E402
 from ..services import (TRANSITIONAL_STATES, ServiceStore, list_unit_files,  # noqa: E402
                         merge_names, past_tense, query_services)
@@ -75,9 +76,10 @@ def _empty_state(icon: str, title: str, subtitle: str,
 
 
 class MainWindow(Gtk.ApplicationWindow):
-    def __init__(self, app: Gtk.Application, options: Options) -> None:
+    def __init__(self, app: Gtk.Application, options: Options, settings: PrefsStore) -> None:
         super().__init__(application=app, title=APP_NAME)
         self.options = options
+        self.settings = settings
         self.paths = options.paths
         from ..audit import AuditLog
         self.audit = AuditLog(self.paths.log_file, enabled=not options.no_log)
@@ -96,10 +98,20 @@ class MainWindow(Gtk.ApplicationWindow):
         self._visible_services: tuple[list[str], list[str]] = ([], [])
         self._pinned_count = 0
 
-        self.set_default_size(1040, 680)
+        prefs = settings.prefs
+        self.set_default_size(prefs.window_width, prefs.window_height)
+        if prefs.window_maximized:
+            self.maximize()
+        self._maximized = prefs.window_maximized
+        self._size = (prefs.window_width, prefs.window_height)  # last non-maximized size
         self.set_icon_name("preferences-system")
         self._build_actions()
         self._build_ui()
+        self._set_resource_columns(prefs.show_resources, save=False)
+        if prefs.auto_refresh:
+            self._set_auto_refresh(True, save=False)
+        self.connect("window-state-event", self._on_window_state)
+        self.connect("size-allocate", self._on_size_allocate)
         self.connect("key-press-event", self._on_key_press)
         self.connect("delete-event", lambda *_: not self.confirm_close())
         self.connect("destroy", self._on_destroy)
@@ -151,8 +163,11 @@ class MainWindow(Gtk.ApplicationWindow):
             "script-remove": a("script-remove", self.on_script_remove),
             "open-config-dir": a("open-config-dir", self.on_open_config_dir),
         }
-        self.act["show-resources"] = self._add_toggle("show-resources", True, self._set_resource_columns)
-        self.act["auto-refresh"] = self._add_toggle("auto-refresh", False, self._set_auto_refresh)
+        prefs = self.settings.prefs
+        self.act["show-resources"] = self._add_toggle("show-resources", prefs.show_resources,
+                                                      self._set_resource_columns)
+        self.act["auto-refresh"] = self._add_toggle("auto-refresh", prefs.auto_refresh,
+                                                    self._set_auto_refresh)
 
     # ------------------------------------------------------------------
     # UI construction
@@ -874,19 +889,46 @@ class MainWindow(Gtk.ApplicationWindow):
             self.set_status("Refreshing systemd cache…", busy=True)
             self.refresh_services(then=lambda: self.set_status("Systemd cache and process metrics refreshed."))
 
-    def _set_resource_columns(self, visible: bool) -> None:
+    def _set_resource_columns(self, visible: bool, save: bool = True) -> None:
         for column in self.res_columns:
             column.set_visible(visible)
+        if save:
+            self.save_setting(show_resources=visible)
 
-    def _set_auto_refresh(self, enabled: bool) -> None:
+    def _set_auto_refresh(self, enabled: bool, save: bool = True) -> None:
         if self._auto_refresh_id:
             GLib.source_remove(self._auto_refresh_id)
             self._auto_refresh_id = 0
         if enabled:
             self._auto_refresh_id = GLib.timeout_add_seconds(AUTO_REFRESH_SECONDS, self._auto_refresh_tick)
-            self.set_status(f"Auto-refresh every {AUTO_REFRESH_SECONDS} s enabled.")
-        else:
-            self.set_status("Auto-refresh disabled.")
+        if save:
+            self.set_status(f"Auto-refresh every {AUTO_REFRESH_SECONDS} s enabled." if enabled
+                            else "Auto-refresh disabled.")
+            self.save_setting(auto_refresh=enabled)
+
+    # ------------------------------------------------------------------
+    # Persistent settings
+    # ------------------------------------------------------------------
+    def save_setting(self, **changes) -> None:
+        error = self.settings.update(**changes)
+        if error:
+            self.set_status(f"Error: {error}", "error")
+
+    def _on_window_state(self, _w, event: Gdk.EventWindowState) -> bool:
+        self._maximized = bool(event.new_window_state & Gdk.WindowState.MAXIMIZED)
+        return False
+
+    def _on_size_allocate(self, *_a) -> None:
+        # Tracked while the window is mapped: during "destroy" get_size() only
+        # returns the default size.  Skip maximized sizes to keep the restored one.
+        if not self._maximized and self.get_mapped():
+            width, height = self.get_size()
+            self._size = (width, height)
+
+    def _save_geometry(self) -> None:
+        width, height = self._size
+        self.save_setting(window_maximized=self._maximized,
+                          window_width=width, window_height=height)
 
     def _auto_refresh_tick(self) -> bool:
         if self.current_view == "services" and not self._refreshing:
@@ -1005,7 +1047,9 @@ class MainWindow(Gtk.ApplicationWindow):
             from ..services import journal
             dialogs.TextViewerDialog(self, f"Journal: {name}", "journalctl -u " + name,
                                      lambda n: journal(name, n), with_lines=True,
-                                     default_lines=30, scroll_to_end=True)
+                                     default_lines=self.settings.prefs.journal_lines,
+                                     scroll_to_end=True,
+                                     on_lines_changed=lambda n: self.save_setting(journal_lines=n))
 
     def on_svc_status(self) -> None:
         name = self.selected_service()
@@ -1241,6 +1285,7 @@ class MainWindow(Gtk.ApplicationWindow):
         return True
 
     def _on_destroy(self, *_a) -> None:
+        self._save_geometry()
         if self._auto_refresh_id:
             GLib.source_remove(self._auto_refresh_id)
             self._auto_refresh_id = 0

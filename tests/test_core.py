@@ -296,20 +296,58 @@ class FsutilTests(TmpDirTest):
 
 
 class PrefsTests(TmpDirTest):
-    def test_default_prefs_path(self) -> None:
-        p = resolve_paths(config=str(self.tmp / "svc.conf"))
+    def test_prefs_file_next_to_services_config(self) -> None:
+        p = resolve_paths(config=str(self.tmp / "cfg" / "svc.conf"))
+        self.assertEqual(p.prefs_file, self.tmp / "cfg" / "lssm-gui.conf")
+        p = resolve_paths()
         self.assertEqual(p.prefs_file, p.config_dir / "lssm-gui.conf")
+        self.assertEqual(p.prefs_file.parent, p.config_file.parent)
+        self.assertEqual(p.prefs_file.parent, p.scripts_config_file.parent)
 
     def test_parse(self) -> None:
-        self.assertEqual(prefs.parse_prefs("").theme, prefs.THEME_SYSTEM)
-        self.assertEqual(prefs.parse_prefs("# c\n theme = Dark \n").theme, prefs.THEME_DARK)
-        self.assertEqual(prefs.parse_prefs("theme=purple\nbogus line\n").theme, prefs.THEME_SYSTEM)
+        self.assertEqual(prefs.parse_prefs(""), prefs.Preferences())
+        parsed = prefs.parse_prefs(
+            "# comment\n theme = Dark \nshow_resources=no\nauto_refresh=TRUE\n"
+            "journal_lines=200  # lines\nwindow_width=1200\nwindow_height=800\nwindow_maximized=1\n")
+        self.assertEqual(parsed, prefs.Preferences(
+            theme="dark", show_resources=False, auto_refresh=True, journal_lines=200,
+            window_width=1200, window_height=800, window_maximized=True))
+
+    def test_parse_invalid_values_fall_back(self) -> None:
+        parsed = prefs.parse_prefs("theme=purple\nshow_resources=maybe\njournal_lines=abc\n"
+                                   "bogus line\nunknown=1\nwindow_width=5\njournal_lines=999999\n")
+        self.assertEqual(parsed.theme, prefs.THEME_SYSTEM)
+        self.assertTrue(parsed.show_resources)
+        self.assertEqual(parsed.journal_lines, prefs.JOURNAL_LINES_RANGE[1])
+        self.assertEqual(parsed.window_width, prefs.WINDOW_SIZE_RANGE[0])
 
     def test_load_missing_and_round_trip(self) -> None:
         path = self.tmp / "cfg" / "lssm-gui.conf"
         self.assertEqual(prefs.load_prefs(path), prefs.Preferences())
-        prefs.save_prefs(path, prefs.Preferences().with_theme(prefs.THEME_LIGHT))
-        self.assertEqual(prefs.load_prefs(path).theme, prefs.THEME_LIGHT)
+        saved = prefs.Preferences(theme="light", show_resources=False, auto_refresh=True,
+                                  journal_lines=500, window_width=900, window_height=700,
+                                  window_maximized=True)
+        prefs.save_prefs(path, saved)
+        self.assertEqual(prefs.load_prefs(path), saved)
+
+    def test_store_writes_only_on_change(self) -> None:
+        path = self.tmp / "cfg" / "lssm-gui.conf"
+        store = prefs.PrefsStore(path)
+        self.assertIsNone(store.update(theme="light"))   # default -> changed: written
+        self.assertEqual(prefs.load_prefs(path).theme, "light")
+        path.unlink()
+        self.assertIsNone(store.update(theme="light"))   # unchanged: not rewritten
+        self.assertFalse(path.exists())
+        self.assertIsNone(store.update(journal_lines=50))
+        self.assertEqual(prefs.PrefsStore(path).prefs, store.prefs)
+
+    def test_store_reports_write_error(self) -> None:
+        blocker = self.tmp / "file"
+        blocker.write_text("")
+        store = prefs.PrefsStore(blocker / "lssm-gui.conf")  # parent is a file
+        error = store.update(auto_refresh=True)
+        self.assertIn("cannot save settings", error)
+        self.assertTrue(store.prefs.auto_refresh)  # still applied for this session
 
     def test_is_dark_name(self) -> None:
         for name in ("Adwaita-dark", "Mint-Y-Dark-Orange", "Mint-L-Darker-Teal", "Arc-Dark"):
