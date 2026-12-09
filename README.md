@@ -1,0 +1,128 @@
+# lssm-py
+
+A GTK 3 desktop app (Python) for monitoring, managing, and inspecting `systemd` services, and for registering and running your own shell scripts. It is a graphical port of [`lssm-tui`](../lssm-tui) (`service_manager.sh`). It reads and writes the same config files and the same audit log format, so you can use both tools side by side.
+
+## Features
+
+| Feature | lssm-tui | lssm-py |
+|---|---|---|
+| Service list | Enabled and disabled non-template `.service` units, with pinned services on top | Same. Pinned services are sorted alphabetically, marked with a pin icon, and separated from the rest by a labeled divider row |
+| Service actions | Start/stop, restart, enable/disable through `systemctl`, or `sudo systemctl` when not root | Same buttons in the bottom action bar and in the right-click menu. Privileges come from polkit (your desktop's password dialog), with a `pkexec` fallback. Runs in the background, so the UI never freezes |
+| Confirmation before `stop` / `disable` | `[y/N]` prompt | Dialog |
+| Live metrics | CPU %, memory, and PID in the info bar (toggle with `d`) | CPU, memory, and PID columns (toggle with `d`), plus a details panel showing description, state, and metrics together. Optional auto-refresh every 5 s |
+| Inspection | Modals for `journalctl -u` (last 30 lines) and `systemctl status` | Resizable viewers with reload (F5), adjustable journal line count, a *Follow* mode, and error/warning highlighting |
+| User scripts | Add, remove, and run `.sh` files stored in `scripts.conf` | Add with a file chooser, edit (including rename), remove. Missing files are flagged. Scripts run in an embedded **interactive terminal** (VTE), with the exit code reported and Stop / Run Again buttons |
+| Search | `f`: case-insensitive filter on name and description/path | Search bar (`f`, `/`, Ctrl+F) that filters both views live |
+| Clear config and logs | `c`, with a prompt | Same. The dialog lists the exact files that will be deleted |
+| Audit log | `[time] ACTION=… TARGET=… RESULT=… DETAILS=…` | Identical format and file |
+| Help | `h` cheat sheet | Keyboard Shortcuts window (`h`, F1) and an About dialog showing the paths in use |
+
+## Requirements
+
+- Linux with systemd (`systemctl`, `journalctl`), plus `ps`
+- Python ≥ 3.9 with PyGObject and GTK 3
+- Optional but recommended: VTE 2.91, for interactive script runs. Without it, script output is still streamed, but scripts can't read input.
+- polkit (and `pkexec`), for starting, stopping, enabling, and disabling services as a normal user
+
+On Debian/Ubuntu:
+
+```bash
+sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91
+```
+
+On Fedora:
+
+```bash
+sudo dnf install python3-gobject gtk3 vte291
+```
+
+## Running
+
+```bash
+./lssm-gui
+```
+
+or
+
+```bash
+python3 -m lssm
+```
+
+### Command-line options
+
+These match `service_manager.sh`:
+
+| Option | Meaning |
+|---|---|
+| `--no-log`, `--nn-log` | Disable audit logging |
+| `--config PATH` | Pinned services file (default `~/.config/service_manager/services.conf`) |
+| `--log PATH` | Audit log (default `~/.local/share/service_manager/service_manager.log`) |
+| `--scripts PATH` | Scripts file. A directory means `DIR/scripts.conf` (default: `scripts.conf` next to the services config) |
+| `-h`, `--help` | Help, including the keyboard shortcuts |
+
+When the app runs under `sudo`, the files are resolved in the home directory of the invoking user (`$SUDO_USER`), as in the TUI.
+
+### Desktop launcher (optional)
+
+Save the following as `~/.local/share/applications/lssm-gui.desktop`, replacing the path:
+
+```ini
+[Desktop Entry]
+Type=Application
+Name=Linux systemctl manager
+Comment=Manage systemd services and user scripts
+Exec=/path/to/lssm-py/lssm-gui
+Icon=preferences-system
+Categories=System;Settings;
+```
+
+## Keyboard shortcuts
+
+Single-letter shortcuts work whenever the text cursor is not in a text field.
+
+| Key | Action |
+|---|---|
+| `s` | Switch between the Services and Scripts views |
+| `f`, `/`, Ctrl+F | Search. Enter keeps the filter and returns to the list. Esc clears it |
+| `Esc` | Clear the search filter |
+| `r`, F5 | Refresh the systemd cache / reload scripts |
+| `d` | Show or hide the CPU / Memory / PID columns |
+| `a` | Pin the service / add a script |
+| `x`, Delete | Unpin the service / remove the script |
+| Enter, double-click | Service: show `systemctl status`. Script: run it |
+| Ctrl+Enter | Start or stop the service |
+| Ctrl+R | Restart the service |
+| Ctrl+E | Enable or disable the service |
+| `j` / `i` | Journal logs / status of the service |
+| `c` | Clear config and audit log |
+| `p` | Focus the view switcher |
+| `h`, F1 | Keyboard shortcuts |
+| `q`, Ctrl+Q | Quit |
+| Menu, Shift+F10, right-click | Context menu |
+
+## Project layout
+
+```
+lssm-gui            launcher script
+lssm/
+  config.py         CLI parsing and config/log path resolution
+  audit.py          audit log (same format as lssm-tui)
+  services.py       systemctl/ps queries, pinned services, actions (no GTK)
+  scripts.py        scripts.conf parsing and editing (no GTK)
+  ui/app.py         Gtk.Application: accelerators, CSS, shortcuts, about
+  ui/window.py      main window (services and scripts views)
+  ui/dialogs.py     confirm, log/status viewer, script editor, script runner
+tests/test_core.py  unit tests for the non-GUI core
+```
+
+Tests:
+
+```bash
+python3 -m unittest discover -s tests -t .
+```
+
+## Differences from the TUI
+
+- Pressing Enter on a service opens its status instead of running the highlighted action button. Actions are explicit buttons with shortcuts, which makes accidental stops less likely.
+- Removing a script from the list asks for confirmation. The script file itself is never deleted.
+- Service actions that are dismissed at the password prompt are logged with `RESULT="CANCELLED"`.

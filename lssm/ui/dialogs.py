@@ -1,0 +1,556 @@
+"""Dialogs: confirmation, text viewers (journal / status), script editor and runner."""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import signal
+import subprocess
+import threading
+from pathlib import Path
+from typing import Callable
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk, Pango  # noqa: E402
+
+try:  # VTE gives scripts a real, interactive terminal.
+    gi.require_version("Vte", "2.91")
+    from gi.repository import Vte  # noqa: E402
+    HAVE_VTE = True
+except (ValueError, ImportError):
+    Vte = None
+    HAVE_VTE = False
+
+from ..scripts import Script, ScriptStore, invalid_name_reason, normalize_path  # noqa: E402
+
+
+def run_in_thread(work: Callable[[], object], done: Callable[[object, BaseException | None], None]) -> None:
+    """Run ``work`` in a daemon thread and deliver its result to ``done`` on the GTK main loop."""
+    def worker() -> None:
+        try:
+            result, error = work(), None
+        except Exception as exc:  # noqa: BLE001 - reported to the UI
+            result, error = None, exc
+        GLib.idle_add(lambda: done(result, error) and False)
+    threading.Thread(target=worker, daemon=True).start()
+
+
+def confirm(parent: Gtk.Window, title: str, body: str, accept_label: str,
+            destructive: bool = True) -> bool:
+    dialog = Gtk.MessageDialog(
+        transient_for=parent, modal=True, message_type=Gtk.MessageType.QUESTION,
+        buttons=Gtk.ButtonsType.NONE, text=title,
+    )
+    dialog.format_secondary_markup(body)
+    dialog.add_button("_Cancel", Gtk.ResponseType.CANCEL)
+    accept = dialog.add_button(accept_label, Gtk.ResponseType.ACCEPT)
+    accept.get_style_context().add_class(
+        "destructive-action" if destructive else "suggested-action")
+    dialog.set_default_response(Gtk.ResponseType.CANCEL)
+    response = dialog.run()
+    dialog.destroy()
+    return response == Gtk.ResponseType.ACCEPT
+
+
+def show_error(parent: Gtk.Window, title: str, body: str) -> None:
+    dialog = Gtk.MessageDialog(
+        transient_for=parent, modal=True, message_type=Gtk.MessageType.ERROR,
+        buttons=Gtk.ButtonsType.CLOSE, text=title,
+    )
+    dialog.format_secondary_text(body)
+    dialog.run()
+    dialog.destroy()
+
+
+def _header_dialog(parent: Gtk.Window, title: str, subtitle: str = "") -> tuple[Gtk.Dialog, Gtk.HeaderBar]:
+    dialog = Gtk.Dialog(transient_for=parent, use_header_bar=True, modal=False)
+    header = dialog.get_header_bar()
+    header.set_title(title)
+    if subtitle:
+        header.set_subtitle(subtitle)
+    return dialog, header
+
+
+# ---------------------------------------------------------------------------
+# Text viewer (journalctl / systemctl status)
+# ---------------------------------------------------------------------------
+
+_LOG_ERROR_RE = re.compile(r"\b(error|failed|failure|fatal|critical|denied|panic)\b", re.I)
+_LOG_WARN_RE = re.compile(r"\b(warn|warning|deprecated|timeout|timed out)\b", re.I)
+
+
+class TextViewerDialog:
+    """Read-only monospace viewer with reload, optional line count and follow mode."""
+
+    def __init__(self, parent: Gtk.Window, title: str, subtitle: str,
+                 loader: Callable[[int], str], with_lines: bool = False,
+                 default_lines: int = 30, scroll_to_end: bool = False) -> None:
+        self.loader = loader
+        self.scroll_to_end = scroll_to_end
+        self._follow_id = 0
+        self._loading = False
+        self._reload_pending = False
+
+        self.dialog, header = _header_dialog(parent, title, subtitle)
+        self.dialog.set_default_size(960, 620)
+        self.dialog.connect("destroy", self._on_destroy)
+        self.dialog.connect("key-press-event", self._on_key)
+
+        reload_btn = Gtk.Button.new_from_icon_name("view-refresh-symbolic", Gtk.IconSize.BUTTON)
+        reload_btn.set_tooltip_text("Reload (F5)")
+        reload_btn.connect("clicked", lambda *_: self.reload())
+        header.pack_start(reload_btn)
+
+        self.spinner = Gtk.Spinner()
+        header.pack_start(self.spinner)
+
+        self.lines_spin = None
+        self.follow_btn = None
+        if with_lines:
+            self.follow_btn = Gtk.ToggleButton(label="Follow")
+            self.follow_btn.set_tooltip_text("Reload automatically every 2 seconds")
+            self.follow_btn.connect("toggled", self._on_follow_toggled)
+            header.pack_end(self.follow_btn)
+
+            self.lines_spin = Gtk.SpinButton.new_with_range(10, 100000, 10)
+            self.lines_spin.set_value(default_lines)
+            self.lines_spin.set_tooltip_text("Number of journal lines to show")
+            self.lines_spin.connect("value-changed", lambda *_: self.reload())
+            box = Gtk.Box(spacing=6)
+            box.pack_start(Gtk.Label(label="Lines"), False, False, 0)
+            box.pack_start(self.lines_spin, False, False, 0)
+            header.pack_end(box)
+
+        self.buffer = Gtk.TextBuffer()
+        self.buffer.create_tag("error", foreground="#e01b24", weight=Pango.Weight.BOLD)
+        self.buffer.create_tag("warn", foreground="#c88800")
+        self.buffer.create_tag("ok", foreground="#26a269", weight=Pango.Weight.BOLD)
+        view = Gtk.TextView(buffer=self.buffer, editable=False, cursor_visible=False,
+                            monospace=True, wrap_mode=Gtk.WrapMode.NONE)
+        view.set_left_margin(12)
+        view.set_right_margin(12)
+        view.set_top_margin(8)
+        view.set_bottom_margin(8)
+        self.view = view
+        scrolled = Gtk.ScrolledWindow(hexpand=True, vexpand=True)
+        scrolled.add(view)
+
+        area = self.dialog.get_content_area()
+        area.set_border_width(0)
+        area.pack_start(scrolled, True, True, 0)
+        self.dialog.show_all()
+        self.reload()
+
+    def _lines(self) -> int:
+        return int(self.lines_spin.get_value()) if self.lines_spin else 0
+
+    def reload(self) -> None:
+        if self._loading:
+            self._reload_pending = True  # run again with the latest settings when done
+            return
+        self._reload_pending = False
+        self._loading = True
+        self.spinner.start()
+        lines = self._lines()
+        run_in_thread(lambda: self.loader(lines), self._on_loaded)
+
+    def _on_loaded(self, text: object, error: BaseException | None) -> None:
+        self._loading = False
+        if self.dialog.get_window() is None:  # dialog closed meanwhile
+            return
+        self.spinner.stop()
+        text = str(error) if error else (text or "(no output)")
+        self.buffer.set_text(text)
+        self._highlight()
+        if self.scroll_to_end:
+            GLib.idle_add(self._scroll_end)
+        if self._reload_pending:
+            self.reload()
+
+    def _scroll_end(self) -> bool:
+        self.view.scroll_to_iter(self.buffer.get_end_iter(), 0.0, False, 0.0, 1.0)
+        return False
+
+    def _highlight(self) -> None:
+        for i in range(self.buffer.get_line_count()):
+            start = self.buffer.get_iter_at_line(i)
+            end = start.copy()
+            if not end.ends_line():
+                end.forward_to_line_end()
+            line = self.buffer.get_text(start, end, False)
+            stripped = line.strip()
+            tag = None
+            if stripped.startswith("Active:"):
+                if " active (" in stripped:
+                    tag = "ok"
+                elif "failed" in stripped:
+                    tag = "error"
+                else:
+                    tag = "warn"
+            elif _LOG_ERROR_RE.search(line):
+                tag = "error"
+            elif _LOG_WARN_RE.search(line):
+                tag = "warn"
+            if tag:
+                self.buffer.apply_tag_by_name(tag, start, end)
+
+    def _on_follow_toggled(self, btn: Gtk.ToggleButton) -> None:
+        if btn.get_active() and not self._follow_id:
+            self._follow_id = GLib.timeout_add_seconds(2, self._follow_tick)
+            self.reload()
+        elif not btn.get_active() and self._follow_id:
+            GLib.source_remove(self._follow_id)
+            self._follow_id = 0
+
+    def _follow_tick(self) -> bool:
+        self.reload()
+        return True
+
+    def _on_key(self, _w: Gtk.Widget, event) -> bool:
+        from gi.repository import Gdk
+        if event.keyval == Gdk.KEY_F5:
+            self.reload()
+            return True
+        if event.keyval == Gdk.KEY_Escape:
+            self.dialog.destroy()
+            return True
+        return False
+
+    def _on_destroy(self, *_a) -> None:
+        if self._follow_id:
+            GLib.source_remove(self._follow_id)
+            self._follow_id = 0
+
+
+# ---------------------------------------------------------------------------
+# Add / edit script
+# ---------------------------------------------------------------------------
+
+class ScriptEditDialog:
+    """Ask for a script name and a path. ``run()`` returns ``(name, path)`` or ``None``."""
+
+    def __init__(self, parent: Gtk.Window, store: ScriptStore, home: Path,
+                 script: Script | None = None) -> None:
+        self.store = store
+        self.home = home
+        self.original = script
+        editing = script is not None
+
+        self.dialog = Gtk.Dialog(transient_for=parent, modal=True, use_header_bar=True,
+                                 title="Edit Script" if editing else "Add Script")
+        self.dialog.add_button("_Cancel", Gtk.ResponseType.CANCEL)
+        self.ok_btn = self.dialog.add_button("_Save" if editing else "_Add", Gtk.ResponseType.OK)
+        self.ok_btn.get_style_context().add_class("suggested-action")
+        self.dialog.set_default_response(Gtk.ResponseType.OK)
+        self.dialog.set_default_size(560, -1)
+
+        grid = Gtk.Grid(row_spacing=10, column_spacing=12, margin=18)
+
+        intro = Gtk.Label(xalign=0, wrap=True)
+        intro.set_markup("Register a shell script to run with <tt>bash</tt>.\n"
+                         f"<small>Config file: <tt>{GLib.markup_escape_text(str(store.config_file))}</tt></small>")
+        intro.get_style_context().add_class("dim-label")
+        grid.attach(intro, 0, 0, 3, 1)
+
+        grid.attach(Gtk.Label(label="_Name", use_underline=True, xalign=1), 0, 1, 1, 1)
+        self.name_entry = Gtk.Entry(hexpand=True, activates_default=True,
+                                    placeholder_text="e.g. backup")
+        grid.attach(self.name_entry, 1, 1, 2, 1)
+        grid.get_child_at(0, 1).set_mnemonic_widget(self.name_entry)
+
+        grid.attach(Gtk.Label(label="_Path", use_underline=True, xalign=1), 0, 2, 1, 1)
+        self.path_entry = Gtk.Entry(hexpand=True, activates_default=True,
+                                    placeholder_text="~/scripts/backup.sh")
+        grid.attach(self.path_entry, 1, 2, 1, 1)
+        grid.get_child_at(0, 2).set_mnemonic_widget(self.path_entry)
+        browse = Gtk.Button(label="_Browse…", use_underline=True)
+        browse.connect("clicked", self._on_browse)
+        grid.attach(browse, 2, 2, 1, 1)
+
+        self.hint = Gtk.Label(xalign=0, wrap=True)
+        self.hint.get_style_context().add_class("dim-label")
+        grid.attach(self.hint, 1, 3, 2, 1)
+
+        self.dialog.get_content_area().add(grid)
+
+        if script:
+            self.name_entry.set_text(script.name)
+            self.path_entry.set_text(script.path)
+        self.name_entry.connect("changed", self._validate)
+        self.path_entry.connect("changed", self._validate)
+        self._validate()
+        self.dialog.show_all()
+
+    def _values(self) -> tuple[str, str]:
+        name = self.name_entry.get_text().strip()
+        raw = self.path_entry.get_text().strip()
+        return name, normalize_path(raw, self.home) if raw else ""
+
+    def _validate(self, *_a) -> None:
+        name, path = self._values()
+        self.ok_btn.set_sensitive(bool(name and path))
+        notes: list[str] = []
+        reason = invalid_name_reason(name)
+        if reason:
+            notes.append(f"⚠ {GLib.markup_escape_text(reason)}")
+            self.ok_btn.set_sensitive(False)
+        existing = self.store.find(name) if name else None
+        if existing and (self.original is None or existing.name != self.original.name):
+            notes.append(f"A script named “{GLib.markup_escape_text(name)}” exists — its path will be replaced.")
+        if path:
+            if not os.path.isfile(path):
+                notes.append(f"⚠ File does not exist: <tt>{GLib.markup_escape_text(path)}</tt>")
+            elif path != self.path_entry.get_text().strip():
+                notes.append(f"Resolved to <tt>{GLib.markup_escape_text(path)}</tt>")
+        self.hint.set_markup("\n".join(notes))
+        self.hint.set_visible(bool(notes))
+
+    def _on_browse(self, _btn: Gtk.Button) -> None:
+        chooser = Gtk.FileChooserNative(title="Select Script", transient_for=self.dialog,
+                                        action=Gtk.FileChooserAction.OPEN)
+        sh_filter = Gtk.FileFilter()
+        sh_filter.set_name("Shell scripts")
+        sh_filter.add_pattern("*.sh")
+        sh_filter.add_pattern("*.bash")
+        chooser.add_filter(sh_filter)
+        all_filter = Gtk.FileFilter()
+        all_filter.set_name("All files")
+        all_filter.add_pattern("*")
+        chooser.add_filter(all_filter)
+        current = self._values()[1]
+        if current and os.path.isdir(os.path.dirname(current)):
+            chooser.set_current_folder(os.path.dirname(current))
+        if chooser.run() == Gtk.ResponseType.ACCEPT:
+            filename = chooser.get_filename()
+            if filename:
+                self.path_entry.set_text(filename)
+                if not self.name_entry.get_text().strip():
+                    self.name_entry.set_text(Path(filename).stem)
+        chooser.destroy()
+
+    def run(self) -> tuple[str, str] | None:
+        result = None
+        if self.dialog.run() == Gtk.ResponseType.OK:
+            name, path = self._values()
+            if name and path and invalid_name_reason(name) is None:
+                result = (name, path)
+        self.dialog.destroy()
+        return result
+
+
+# ---------------------------------------------------------------------------
+# Script runner
+# ---------------------------------------------------------------------------
+
+TERMINATED_NOTE = "terminated by user"
+
+
+def _exit_code(wait_status: int) -> int:
+    try:
+        code = os.waitstatus_to_exitcode(wait_status)
+    except ValueError:
+        return wait_status
+    return 128 - code if code < 0 else code  # signals reported like bash (128+N)
+
+
+class ScriptRunDialog:
+    """Runs ``bash <path>`` in an embedded terminal and reports the exit code."""
+
+    def __init__(self, parent: Gtk.Window, script: Script, store: ScriptStore,
+                 on_finished: Callable[[Script, int | None, str], None],
+                 is_running: Callable[[str], bool] | None = None) -> None:
+        self.script = script
+        self.store = store
+        self.on_finished = on_finished
+        self.is_running = is_running  # is this path already running in another window?
+        self.pid: int | None = None
+        self.running = False
+        self._stop_requested = False
+        self._proc: subprocess.Popen | None = None
+
+        self.dialog, header = _header_dialog(parent, f"Running: {script.name}", script.path)
+        self.header = header
+        self.dialog.set_default_size(900, 560)
+        self.dialog.connect("delete-event", self._on_delete)
+
+        self.stop_btn = Gtk.Button(label="_Stop", use_underline=True)
+        self.stop_btn.get_style_context().add_class("destructive-action")
+        self.stop_btn.connect("clicked", lambda *_: self.stop())
+        header.pack_end(self.stop_btn)
+
+        self.again_btn = Gtk.Button(label="Run _Again", use_underline=True)
+        self.again_btn.connect("clicked", lambda *_: self.start())
+        header.pack_start(self.again_btn)
+
+        # A static indicator: an animated Gtk.Spinner starves VTE's pty processing.
+        self.running_lbl = Gtk.Label(label="● running")
+        self.running_lbl.get_style_context().add_class("running-indicator")
+        self.running_lbl.set_no_show_all(True)
+        header.pack_start(self.running_lbl)
+
+        self.result_bar = Gtk.InfoBar(show_close_button=False)
+        self.result_label = Gtk.Label(xalign=0)
+        self.result_bar.get_content_area().add(self.result_label)
+        self.result_bar.set_no_show_all(True)
+
+        area = self.dialog.get_content_area()
+        area.set_border_width(0)
+        area.pack_start(self.result_bar, False, False, 0)
+
+        if HAVE_VTE:
+            self.terminal = Vte.Terminal()
+            self.terminal.set_scrollback_lines(10000)
+            self.terminal.connect("child-exited", self._on_child_exited)
+            box = Gtk.Box()
+            box.pack_start(self.terminal, True, True, 0)
+            box.pack_start(Gtk.Scrollbar(orientation=Gtk.Orientation.VERTICAL,
+                                         adjustment=self.terminal.get_vadjustment()), False, False, 0)
+            area.pack_start(box, True, True, 0)
+        else:
+            self.terminal = None
+            self.buffer = Gtk.TextBuffer()
+            view = Gtk.TextView(buffer=self.buffer, editable=False, monospace=True,
+                                cursor_visible=False)
+            view.set_left_margin(8)
+            self.text_view = view
+            scrolled = Gtk.ScrolledWindow(hexpand=True, vexpand=True)
+            scrolled.add(view)
+            area.pack_start(scrolled, True, True, 0)
+
+        self.dialog.show_all()
+        self.start()
+
+    # -- lifecycle --------------------------------------------------------
+    def _set_running(self, running: bool) -> None:
+        self.running = running
+        self.stop_btn.set_visible(running)
+        self.again_btn.set_visible(not running)
+        self.running_lbl.set_visible(running)
+        if running:
+            self.result_bar.hide()
+
+    def _show_result(self, text: str, kind: Gtk.MessageType) -> None:
+        self.result_label.set_text(text)
+        self.result_bar.set_message_type(kind)
+        self.result_label.show()
+        self.result_bar.show()
+
+    def start(self) -> None:
+        if self.running:
+            return
+        if self.is_running is not None and self.is_running(self.script.path):
+            self._show_result("This script is already running in another window.",
+                              Gtk.MessageType.WARNING)
+            return
+        self._stop_requested = False
+        if not os.path.isfile(self.script.path):
+            self._set_running(False)
+            self.again_btn.set_visible(False)
+            self._show_result(f"Error: Script file not found: {self.script.path}",
+                              Gtk.MessageType.ERROR)
+            self.on_finished(self.script, None, "file not found")
+            return
+
+        bash = shutil.which("bash") or "/bin/bash"
+        argv = [bash, self.script.path]
+        self._set_running(True)
+        self.header.set_title(f"Running: {self.script.name}")
+        if self.terminal is not None:
+            self.terminal.reset(True, True)
+            self.terminal.spawn_async(
+                Vte.PtyFlags.DEFAULT, os.getcwd(), argv, None,
+                GLib.SpawnFlags.DEFAULT, None, None, -1, None, self._on_spawned, None)
+            self.terminal.grab_focus()
+        else:
+            self.buffer.set_text("(VTE is not installed: output only, the script cannot read input)\n\n")
+            try:
+                self._proc = subprocess.Popen(
+                    argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, start_new_session=True)
+            except OSError as exc:
+                self._finish(None, str(exc))
+                return
+            self.pid = self._proc.pid
+            threading.Thread(target=self._pump_output, args=(self._proc,), daemon=True).start()
+
+    def _on_spawned(self, _terminal, pid: int, error, *_user) -> None:
+        if error is not None or pid < 0:
+            self._finish(None, f"failed to start: {error.message if error else 'unknown error'}")
+            return
+        self.pid = pid
+        if self._stop_requested:  # Stop / close happened before the spawn completed
+            self._kill(pid)
+
+    def _on_child_exited(self, _terminal, status: int) -> None:
+        self._finish(_exit_code(status))
+
+    def _pump_output(self, proc: subprocess.Popen) -> None:
+        assert proc.stdout is not None
+        for chunk in iter(lambda: proc.stdout.read1(4096), b""):
+            text = chunk.decode("utf-8", errors="replace")
+            GLib.idle_add(self._append, text)
+        code = proc.wait()
+        GLib.idle_add(self._finish, 128 - code if code < 0 else code)
+
+    def _append(self, text: str) -> bool:
+        if self.dialog.get_window() is None:  # window already closed
+            return False
+        self.buffer.insert(self.buffer.get_end_iter(), text)
+        self.text_view.scroll_to_iter(self.buffer.get_end_iter(), 0.0, False, 0.0, 1.0)
+        return False
+
+    def _finish(self, code: int | None, note: str = "") -> bool:
+        if not self.running:
+            return False
+        if self._stop_requested and not note:
+            note = TERMINATED_NOTE  # killed by Stop: not a script failure
+        self.pid = None
+        self._proc = None
+        self._set_running(False)
+        self.header.set_title(f"Finished: {self.script.name}")
+        if note == TERMINATED_NOTE:
+            self._show_result("Script was terminated.", Gtk.MessageType.WARNING)
+        elif note:
+            self._show_result(f"Error: {note}", Gtk.MessageType.ERROR)
+        elif code == 0:
+            self._show_result("Script finished (exit 0).", Gtk.MessageType.INFO)
+        else:
+            self._show_result(f"Script exited with code {code}.", Gtk.MessageType.WARNING)
+        self.on_finished(self.script, code, note)
+        return False
+
+    @staticmethod
+    def _kill(pid: int) -> None:
+        try:
+            os.killpg(pid, signal.SIGTERM)  # child is a session leader
+        except OSError:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+
+    def stop(self) -> None:
+        if not self.running:
+            return
+        self._stop_requested = True
+        if self.pid is not None:
+            self._kill(self.pid)
+
+    def terminate(self) -> None:
+        """Stop the script and report it now (used when the window or app closes)."""
+        if not self.running:
+            return
+        self.stop()
+        # Report now; the child-exited signal may not arrive after destroy.
+        self._finish(None, TERMINATED_NOTE)
+
+    def _on_delete(self, *_a) -> bool:
+        if self.running:
+            if not confirm(self.dialog, "Script is still running",
+                           "Closing this window terminates the script.", "_Stop and Close"):
+                return True
+            self.terminate()
+        return False

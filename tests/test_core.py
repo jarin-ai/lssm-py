@@ -1,0 +1,269 @@
+"""Unit tests for the GTK-independent core (run: python3 -m unittest discover -s tests)."""
+
+from __future__ import annotations
+
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from lssm import fsutil, services
+from lssm.audit import AuditLog
+from lssm.config import parse_args, resolve_paths
+from lssm.scripts import ScriptStore, invalid_name_reason, normalize_path, parse_scripts
+from lssm.services import ServiceStore, parse_show_output, past_tense
+
+
+def completed(stdout: str = "", stderr: str = "", rc: int = 0) -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess([], rc, stdout, stderr)
+
+
+class TmpDirTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.tmp = Path(self._tmp.name)
+        self.log_file = self.tmp / "log" / "audit.log"
+        self.audit = AuditLog(self.log_file)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def log_lines(self) -> list[str]:
+        return self.log_file.read_text().splitlines() if self.log_file.exists() else []
+
+
+class ConfigTests(TmpDirTest):
+    def test_scripts_default_next_to_config_override(self) -> None:
+        p = resolve_paths(config=str(self.tmp / "svc.conf"))
+        self.assertEqual(p.scripts_config_file, self.tmp / "scripts.conf")
+
+    def test_scripts_dir_argument(self) -> None:
+        p = resolve_paths(scripts=str(self.tmp))
+        self.assertEqual(p.scripts_config_file, self.tmp / "scripts.conf")
+
+    def test_cli_flags(self) -> None:
+        opts = parse_args(["--nn-log", "--log", str(self.tmp / "a.log")])
+        self.assertTrue(opts.no_log)
+        self.assertEqual(opts.paths.log_file, self.tmp / "a.log")
+
+    def test_empty_path_is_error(self) -> None:
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            parse_args(["--config", ""])
+
+
+class AuditTests(TmpDirTest):
+    def test_line_format(self) -> None:
+        self.audit.log("start", "cron", "SUCCESS", "Executed start on cron")
+        line = self.log_lines()[0]
+        self.assertRegex(line, r'^\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\] ACTION="start" TARGET="cron" '
+                               r'RESULT="SUCCESS" DETAILS="Executed start on cron"$')
+
+    def test_disabled(self) -> None:
+        AuditLog(self.log_file, enabled=False).log("x", "y", "z")
+        self.assertFalse(self.log_file.exists())
+
+
+class ServiceParsingTests(unittest.TestCase):
+    def test_parse_show_blocks(self) -> None:
+        text = "Id=a.service\nActiveState=active\n\nId=b.service\nDescription=x=y\n"
+        blocks = parse_show_output(text)
+        self.assertEqual(len(blocks), 2)
+        self.assertEqual(blocks[1]["Description"], "x=y")
+
+    def test_list_unit_files_skips_templates(self) -> None:
+        out = ("cron.service enabled enabled\n"
+               "getty@.service enabled enabled\n"
+               "ssh.service disabled enabled\n")
+        with mock.patch.object(services, "_run", return_value=completed(out)):
+            self.assertEqual(services.list_unit_files(), ["cron", "ssh"])
+
+    def test_query_services_with_metrics(self) -> None:
+        show = ("Id=cron.service\nActiveState=active\nUnitFileState=enabled\n"
+                "Description=Cron\nMainPID=42\n\n"
+                "Id=ssh.service\nActiveState=inactive\nUnitFileState=disabled\n"
+                "Description=SSH\nMainPID=0\n")
+        ps = "   42  1.5  2048\n"
+
+        def fake_run(cmd, timeout=60):
+            return completed(show if cmd[0] == "systemctl" else ps)
+
+        with mock.patch.object(services, "_run", side_effect=fake_run):
+            info = services.query_services(["cron", "ssh", "ghost"])
+        self.assertEqual(info["cron"].active, "active")
+        self.assertEqual(info["cron"].pid, 42)
+        self.assertAlmostEqual(info["cron"].cpu, 1.5)
+        self.assertAlmostEqual(info["cron"].mem_mb, 2.0)
+        self.assertFalse(info["ssh"].is_enabled)
+        self.assertEqual(info["ghost"].active, "unknown")
+
+    def test_past_tense(self) -> None:
+        self.assertEqual(past_tense("stop"), "stopped")
+        self.assertEqual(past_tense("restart"), "restarted")
+        self.assertEqual(past_tense("start"), "started")
+        self.assertEqual(past_tense("enable"), "enabled")
+        self.assertEqual(past_tense("disable"), "disabled")
+
+
+class ActionTests(unittest.TestCase):
+    def test_success(self) -> None:
+        with mock.patch.object(services, "_run", return_value=completed()):
+            self.assertTrue(services.run_systemctl_action("start", "cron").ok)
+
+    def test_failure_reports_first_line(self) -> None:
+        with mock.patch.object(services, "_run", return_value=completed(stderr="boom\nmore", rc=1)), \
+                mock.patch("os.geteuid", return_value=1000):
+            res = services.run_systemctl_action("start", "cron")
+        self.assertFalse(res.ok)
+        self.assertEqual(res.message, "boom")
+
+    def test_pkexec_fallback(self) -> None:
+        calls = []
+
+        def fake_run(cmd, timeout=None):
+            calls.append(cmd)
+            if cmd[0] == "systemctl":
+                return completed(stderr="Failed: Interactive authentication required.", rc=1)
+            return completed(rc=126)
+
+        with mock.patch.object(services, "_run", side_effect=fake_run), \
+                mock.patch("os.geteuid", return_value=1000), \
+                mock.patch("shutil.which", return_value="/usr/bin/pkexec"):
+            res = services.run_systemctl_action("stop", "cron")
+        self.assertEqual(calls[1][:2], ["pkexec", "systemctl"])
+        self.assertTrue(res.cancelled)
+
+
+class ServiceStoreTests(TmpDirTest):
+    def make_store(self) -> ServiceStore:
+        conf = self.tmp / "services.conf"
+        conf.write_text("# comment\nssh.service\n  Cron \nssh\n\n")
+        store = ServiceStore(conf, self.audit)
+        store.load_pinned()
+        store.system = ["acpid", "Cron", "ssh", "zram"]
+        store.info = {n: services.ServiceInfo(n, description=f"{n} daemon") for n in store.all_names()}
+        return store
+
+    def test_load_dedup_and_sort(self) -> None:
+        self.assertEqual(self.make_store().pinned, ["Cron", "ssh"])
+
+    def test_read_pinned_does_not_modify_store(self) -> None:
+        store = self.make_store()
+        store.pinned = ["other"]
+        self.assertEqual(store.read_pinned(), ["Cron", "ssh"])
+        self.assertEqual(store.pinned, ["other"])
+
+    def test_merge_names(self) -> None:
+        self.assertEqual(services.merge_names(["b", "a"], ["a", "c", "b"]), ["b", "a", "c"])
+
+    def test_filter_pinned_first_and_excluded_from_system(self) -> None:
+        store = self.make_store()
+        pinned, system = store.filtered("")
+        self.assertEqual(pinned, ["Cron", "ssh"])
+        self.assertEqual(system, ["acpid", "zram"])
+        pinned, system = store.filtered("ZRAM DAE")
+        self.assertEqual((pinned, system), ([], ["zram"]))
+
+    def test_pin_unpin_persist_and_log(self) -> None:
+        store = self.make_store()
+        self.assertIn("pinned to top", store.pin("acpid"))
+        self.assertIn("already pinned", store.pin("acpid"))
+        self.assertEqual(store.config_file.read_text(), "acpid\nCron\nssh\n")
+        self.assertIn("unpinned", store.unpin("ssh"))
+        self.assertIn("not pinned", store.unpin("ssh"))
+        actions = [line.split('ACTION="')[1].split('"')[0] for line in self.log_lines()]
+        self.assertEqual(actions, ["ADD_CONFIG", "REMOVE_CONFIG"])
+
+
+class ScriptTests(TmpDirTest):
+    def test_parse(self) -> None:
+        parsed = parse_scripts("# c\n a = /p \nb:/q\nbad\n=x\nc=\n")
+        self.assertEqual([(s.name, s.path) for s in parsed], [("a", "/p"), ("b", "/q")])
+
+    def test_normalize_path(self) -> None:
+        self.assertEqual(normalize_path("~/x/../y.sh", Path("/home/u")), "/home/u/y.sh")
+
+    def test_add_update_rename_remove(self) -> None:
+        store = ScriptStore(self.tmp / "scripts.conf", self.audit)
+        store.load()
+        self.assertIn("Added", store.add_or_update("a", "/a.sh"))
+        self.assertIn("Added", store.add_or_update("b", "/b.sh"))
+        self.assertIn("Updated", store.add_or_update("a", "/a2.sh"))
+        self.assertIn("Updated", store.add_or_update("c", "/c.sh", old_name="a"))
+        self.assertEqual(store.config_file.read_text(), "c=/c.sh\nb=/b.sh\n")
+        # Renaming onto an existing name merges the entries.
+        store.add_or_update("b", "/merged.sh", old_name="c")
+        self.assertEqual(store.config_file.read_text(), "b=/merged.sh\n")
+        self.assertIn("Removed", store.remove("b"))
+        self.assertIn("not found", store.remove("b"))
+        self.assertEqual(store.filtered(""), [])
+
+    def test_invalid_names(self) -> None:
+        self.assertIsNone(invalid_name_reason("backup"))
+        self.assertIsNone(invalid_name_reason("a#b"))
+        self.assertIsNotNone(invalid_name_reason("a=b"))
+        self.assertIsNotNone(invalid_name_reason("#nightly"))
+
+    def test_filter_by_name_or_path(self) -> None:
+        store = ScriptStore(self.tmp / "scripts.conf", self.audit)
+        store.scripts = parse_scripts("backup=/opt/Tools/b.sh\nclean=/home/x/c.sh\n")
+        self.assertEqual([s.name for s in store.filtered("tools")], ["backup"])
+        self.assertEqual([s.name for s in store.filtered("CLE")], ["clean"])
+
+    def test_log_run(self) -> None:
+        store = ScriptStore(self.tmp / "scripts.conf", self.audit)
+        store.log_run("a", 0)
+        store.log_run("a", 2)
+        store.log_run("a", None, "file not found")
+        lines = self.log_lines()
+        self.assertIn('RESULT="SUCCESS" DETAILS="exit code 0"', lines[0])
+        self.assertIn('RESULT="FAILURE" DETAILS="exit code 2"', lines[1])
+        self.assertIn('DETAILS="file not found"', lines[2])
+
+
+class FsutilTests(TmpDirTest):
+    def sudo_env(self, home: Path):
+        pw = mock.Mock(pw_dir=str(home))
+        return [mock.patch("os.geteuid", return_value=0),
+                mock.patch.dict("os.environ", {"SUDO_UID": "1234", "SUDO_GID": "5678"}),
+                mock.patch("pwd.getpwuid", return_value=pw),
+                mock.patch("os.chown")]
+
+    def test_under_sudo_new_dirs_and_file_are_chowned(self) -> None:
+        home = self.tmp / "home"
+        home.mkdir()
+        target = home / ".config" / "service_manager" / "services.conf"
+        patches = self.sudo_env(home)
+        for patch in patches:
+            patch.start()
+        try:
+            fsutil.write_text(target, "x\n")
+            chowned = [c.args for c in fsutil.os.chown.call_args_list]
+        finally:
+            for patch in reversed(patches):
+                patch.stop()
+        self.assertEqual(target.read_text(), "x\n")
+        self.assertEqual(chowned, [(home / ".config", 1234, 5678),
+                                   (home / ".config" / "service_manager", 1234, 5678),
+                                   (target, 1234, 5678)])
+
+    def test_outside_home_or_not_root_is_left_alone(self) -> None:
+        home = self.tmp / "home"
+        home.mkdir()
+        patches = self.sudo_env(home)
+        for patch in patches:
+            patch.start()
+        try:
+            fsutil.write_text(self.tmp / "etc" / "services.conf", "x\n")
+            outside_calls = fsutil.os.chown.call_count
+        finally:
+            for patch in reversed(patches):
+                patch.stop()
+        self.assertEqual(outside_calls, 0)
+        with mock.patch("os.geteuid", return_value=1000), mock.patch("os.chown") as chown:
+            fsutil.write_text(home / "a" / "b.conf", "x\n")
+        chown.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
