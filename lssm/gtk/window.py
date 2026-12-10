@@ -305,14 +305,6 @@ class MainWindow(Gtk.ApplicationWindow):
         self.svc_sel.connect("selection-changed", self._on_service_selection_changed)
         view = self._new_column_view(self.svc_sel)
         view.connect("activate", self._on_service_activated)
-        if hasattr(view, "set_row_factory"):  # GTK >= 4.12: the divider row is inert
-            rows = Gtk.SignalListItemFactory()
-            rows.connect("bind", self._bind_service_row)
-            view.set_row_factory(rows)
-        # Capture phase: skip the divider row before the list moves onto it.
-        keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
-        keys.connect("key-pressed", self._on_services_key_press)
-        view.add_controller(keys)
         self._last_selected = Gtk.INVALID_LIST_POSITION
         self._populating = False
         self.svc_view = view
@@ -324,9 +316,9 @@ class MainWindow(Gtk.ApplicationWindow):
         col(view, "State", self._text_cell(min_width=110), self._cell_active)
         col(view, "Startup", self._text_cell(min_width=90), self._cell_unit)
         self.res_columns = [
-            col(view, "CPU", self._text_cell(min_width=60, xalign=1.0), self._cell_cpu),
-            col(view, "Memory", self._text_cell(min_width=80, xalign=1.0), self._cell_mem),
-            col(view, "PID", self._text_cell(min_width=60, xalign=1.0), self._cell_pid),
+            col(view, "CPU", self._text_cell(min_width=60, xalign=1.0), self._cell_cpu, align_end=True),
+            col(view, "Memory", self._text_cell(min_width=80, xalign=1.0), self._cell_mem, align_end=True),
+            col(view, "PID", self._text_cell(min_width=60, xalign=1.0), self._cell_pid, align_end=True),
         ]
         col(view, "Description", self._text_cell(min_width=200), self._cell_desc, expand=True)
 
@@ -482,11 +474,13 @@ class MainWindow(Gtk.ApplicationWindow):
         return view
 
     def _add_column(self, view: Gtk.ColumnView, title: str, setup: CellSetup, update: CellUpdate, *,
-                    expand: bool = False, fixed_width: int = 0, resizable: bool = True) -> Gtk.ColumnViewColumn:
+                    expand: bool = False, fixed_width: int = 0, resizable: bool = True,
+                    align_end: bool = False) -> Gtk.ColumnViewColumn:
         """Append a column whose cells are built by ``setup`` and filled by ``update``.
 
         Bound cells are remembered so that _refresh_cells() can re-run ``update``
         when the data behind them (service state, selection, …) changes.
+        ``align_end`` right-aligns the header title (for right-aligned values).
         """
         cells = self._cells[view]
         selection = view.get_model()
@@ -503,7 +497,27 @@ class MainWindow(Gtk.ApplicationWindow):
         if fixed_width:
             column.set_fixed_width(fixed_width)
         view.append_column(column)
+        if align_end:
+            self._align_header_end(view, title)
         return column
+
+    @staticmethod
+    def _align_header_end(view: Gtk.ColumnView, title: str) -> None:
+        """Right-align the header title ``title``.
+
+        Gtk.ColumnViewColumn has no header alignment API, so this finds the
+        title label inside the header row and moves its box to the end. It does
+        nothing if GTK lays the header out differently.
+        """
+        pending = [view.get_first_child()]  # the header row comes first
+        while pending:
+            widget = pending.pop()
+            if widget is None:
+                continue
+            if isinstance(widget, Gtk.Label) and widget.get_label() == title:
+                widget.get_parent().set_halign(Gtk.Align.END)
+                return
+            pending += [widget.get_first_child(), widget.get_next_sibling()]
 
     @staticmethod
     def _text_cell(min_width: int = 0, xalign: float = 0.0,
@@ -521,16 +535,40 @@ class MainWindow(Gtk.ApplicationWindow):
         for item, update in list(self._cells[view].items()):
             update(item.get_child(), item.get_item(), item.get_position() == selected)
 
-    @staticmethod
-    def _select_row(view: Gtk.ColumnView, position: int) -> None:
+    def _select_row(self, view: Gtk.ColumnView, position: int) -> None:
         """Select ``position``, scroll it into view and move the keyboard cursor there."""
         if hasattr(view, "scroll_to"):  # GTK >= 4.12
             view.scroll_to(position, None, Gtk.ListScrollFlags.FOCUS | Gtk.ListScrollFlags.SELECT, None)
         else:
-            view.get_model().set_selected(position)
+            self._select_row_compat(view, position)
+
+    def _select_row_compat(self, view: Gtk.ColumnView, position: int) -> None:
+        """GTK < 4.12 version of _select_row(): Gtk.ColumnView has no scroll_to()."""
+        view.get_model().set_selected(position)
+        # The inner list's "list.scroll-to-item" action is reachable from any of its cells.
+        anchor = next((item.get_child() for item in self._cells[view]), None)
+        if anchor is not None:
+            anchor.activate_action("list.scroll-to-item", GLib.Variant("u", position))
+        # Like scroll_to(FOCUS): move the keyboard cursor only if the list has the focus.
+        if view.get_state_flags() & Gtk.StateFlags.FOCUS_WITHIN:
+            row = self._row_widget(view, position)
+            if row is not None:
+                row.grab_focus()
+
+    def _row_widget(self, view: Gtk.ColumnView, position: int) -> Gtk.Widget | None:
+        """The row widget showing ``position``, if that row is currently bound."""
+        for item in self._cells[view]:
+            if item.get_position() != position:
+                continue
+            widget = item.get_child()
+            while widget is not None and widget is not view:
+                if isinstance(widget.get_parent(), Gtk.ListView):
+                    return widget
+                widget = widget.get_parent()
+        return None
 
     def _is_divider(self, view: Gtk.ColumnView, position: int) -> bool:
-        if view is not self.svc_view or position >= self.svc_store.get_n_items():
+        if view is not self.svc_view or not 0 <= position < self.svc_store.get_n_items():
             return False
         return self.svc_store.get_item(position).separator
 
@@ -778,41 +816,33 @@ class MainWindow(Gtk.ApplicationWindow):
         if first is not None:
             self._select_row(self.svc_view, first)
 
-    def _bind_service_row(self, _factory, row: Gtk.ColumnViewRow) -> None:
-        divider = row.get_item().separator
-        row.set_selectable(not divider)
-        row.set_activatable(not divider)
-
     def _on_service_selection_changed(self, selection: Gtk.SingleSelection, *_a) -> None:
         if self._populating:
             return
         position = selection.get_selected()
         if self._is_divider(self.svc_view, position):
-            # GTK < 4.12 has no per-row "selectable": undo selecting the divider.
+            # However the selection got here (arrows, Page Up/Down, Home/End, a
+            # click), step over the divider in the direction of travel. Deferred:
+            # the list is still moving its cursor; high priority: before the redraw.
             previous = self._last_selected
-            ok = previous < self.svc_store.get_n_items() and not self._is_divider(self.svc_view, previous)
-            selection.set_selected(previous if ok else Gtk.INVALID_LIST_POSITION)
-            return
+            step = -1 if position < previous < self.svc_store.get_n_items() else 1
+            GLib.idle_add(self._skip_divider, position, step, priority=GLib.PRIORITY_HIGH_IDLE)
+            return  # keep the details of the previous service meanwhile
         self._last_selected = position
         self._on_service_selected()
         self._refresh_cells(self.svc_view)
 
+    def _skip_divider(self, position: int, step: int) -> bool:
+        count = self.svc_store.get_n_items()
+        if self.svc_sel.get_selected() == position and self._is_divider(self.svc_view, position):
+            target = position + step if 0 <= position + step < count else position - step
+            if 0 <= target < count:
+                self._select_row(self.svc_view, target)
+        return GLib.SOURCE_REMOVE
+
     def _on_service_activated(self, _view, position: int) -> None:
         if not self._is_divider(self.svc_view, position):
             self.on_svc_status()
-
-    def _on_services_key_press(self, _ctrl, keyval: int, _keycode: int, state) -> bool:
-        """Up / Down step over the divider row instead of stopping on it."""
-        step = {Gdk.KEY_Up: -1, Gdk.KEY_KP_Up: -1, Gdk.KEY_Down: 1, Gdk.KEY_KP_Down: 1}.get(keyval)
-        if step is None or state & Gtk.accelerator_get_default_mod_mask():
-            return False
-        position = self.svc_sel.get_selected()
-        count = self.svc_store.get_n_items()
-        if position >= count or not self._is_divider(self.svc_view, position + step):
-            return False
-        if 0 <= position + 2 * step < count:
-            self._select_row(self.svc_view, position + 2 * step)
-        return True
 
     def selected_service(self) -> str | None:
         row = self.svc_sel.get_selected_item()
