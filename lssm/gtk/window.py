@@ -28,10 +28,22 @@ STATUS_ICONS = {
     "error": "dialog-error-symbolic",
 }
 
-# Services list model columns
-COL_NAME, COL_SEP = 0, 1
-# Scripts list model columns
-SCOL_NAME, SCOL_PATH = 0, 1
+
+class ListRow(GObject.Object):
+    """One row of the services or scripts list (a ``Gio.ListStore`` item)."""
+
+    __gtype_name__ = "LssmListRow"
+
+    def __init__(self, name: str, path: str = "", separator: bool = False) -> None:
+        super().__init__()
+        self.name = name            # service or script name
+        self.path = path            # script path (scripts list only)
+        self.separator = separator  # the "pinned · systemctl" divider (services list only)
+
+
+# Builds a cell widget / fills it from (widget, row, row is selected).
+CellSetup = Callable[[], Gtk.Widget]
+CellUpdate = Callable[[Gtk.Widget, ListRow, bool], None]
 
 
 def _icon_button(icon: str, label: str, tooltip: str, action: str) -> tuple[Gtk.Button, Gtk.Label, Gtk.Image]:
@@ -69,8 +81,8 @@ def _empty_state(icon: str, title: str, subtitle: str,
 def _popover_at(menu: Gio.MenuModel, widget: Gtk.Widget, x: float, y: float) -> Gtk.PopoverMenu:
     """Show ``menu`` as a context menu at (x, y) in ``widget``'s coordinates.
 
-    The popover is attached to the widget's parent: a Gtk.TreeView cannot
-    host popover children (GTK reports a CSS node assertion).
+    The popover is attached to the widget's parent: list widgets such as
+    Gtk.ColumnView cannot host popover children (GTK reports a CSS node assertion).
     """
     parent = widget.get_parent()
     if hasattr(widget, "compute_point"):  # GTK >= 4.12
@@ -118,6 +130,7 @@ class MainWindow(Gtk.ApplicationWindow):
         self._pinned_count = 0
         self._close_confirmed = False
         self._confirming_close = False
+        self._cells: dict[Gtk.ColumnView, dict[Gtk.ListItem, CellUpdate]] = {}  # bound cells per list
 
         prefs = settings.prefs
         # GTK 4 keeps the default size at the last non-maximized size.
@@ -287,54 +300,37 @@ class MainWindow(Gtk.ApplicationWindow):
 
     # -- services page ----------------------------------------------------
     def _build_services_page(self) -> Gtk.Widget:
-        self.svc_model = Gtk.ListStore(str, bool)
-        tv = Gtk.TreeView(model=self.svc_model, enable_search=False, headers_visible=True,
-                          activate_on_single_click=False)
-        tv.get_selection().set_select_function(lambda sel, model, path, *_: not model[path][COL_SEP])
-        tv.get_selection().connect("changed", lambda *_: (self._on_service_selected(), tv.queue_draw()))
-        tv.connect("row-activated", self._on_service_activated)
-        tv.connect("cursor-changed", self._on_service_cursor)
-        self._last_cursor = 0
+        self.svc_store = Gio.ListStore.new(ListRow)
+        self.svc_sel = Gtk.SingleSelection(model=self.svc_store, autoselect=False, can_unselect=True)
+        self.svc_sel.connect("selection-changed", self._on_service_selection_changed)
+        view = self._new_column_view(self.svc_sel)
+        view.connect("activate", self._on_service_activated)
+        if hasattr(view, "set_row_factory"):  # GTK >= 4.12: the divider row is inert
+            rows = Gtk.SignalListItemFactory()
+            rows.connect("bind", self._bind_service_row)
+            view.set_row_factory(rows)
+        # Capture phase: skip the divider row before the list moves onto it.
+        keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self._on_services_key_press)
+        view.add_controller(keys)
+        self._last_selected = Gtk.INVALID_LIST_POSITION
         self._populating = False
-        self._add_context_menu(tv)
-        self.svc_view = tv
+        self.svc_view = view
 
-        def col(title: str, renderer: Gtk.CellRenderer, func, expand=False, min_width=0,
-                xalign: float | None = None) -> Gtk.TreeViewColumn:
-            column = Gtk.TreeViewColumn(title)
-            column.pack_start(renderer, True)
-            column.set_cell_data_func(renderer, func)
-            column.set_expand(expand)
-            column.set_resizable(True)
-            if min_width:
-                column.set_min_width(min_width)
-            if xalign is not None:
-                renderer.set_property("xalign", xalign)
-                column.set_alignment(xalign)
-            tv.append_column(column)
-            return column
-
-        pin_r = Gtk.CellRendererPixbuf(icon_name="view-pin-symbolic")
-        pin_col = Gtk.TreeViewColumn("")
-        pin_col.pack_start(pin_r, False)
-        pin_col.set_cell_data_func(pin_r, self._cell_pin)
-        pin_col.set_fixed_width(28)
-        pin_col.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
-        tv.append_column(pin_col)
-
-        name_r = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.END)
-        col("Service", name_r, self._cell_name, min_width=200).set_fixed_width(240)
-        col("State", Gtk.CellRendererText(), self._cell_active, min_width=110)
-        col("Startup", Gtk.CellRendererText(), self._cell_unit, min_width=90)
+        col = self._add_column
+        col(view, "", lambda: Gtk.Image(icon_name="view-pin-symbolic"), self._cell_pin,
+            fixed_width=28, resizable=False)
+        col(view, "Service", self._text_cell(min_width=200), self._cell_name, fixed_width=240)
+        col(view, "State", self._text_cell(min_width=110), self._cell_active)
+        col(view, "Startup", self._text_cell(min_width=90), self._cell_unit)
         self.res_columns = [
-            col("CPU", Gtk.CellRendererText(), self._cell_cpu, min_width=60, xalign=1.0),
-            col("Memory", Gtk.CellRendererText(), self._cell_mem, min_width=80, xalign=1.0),
-            col("PID", Gtk.CellRendererText(), self._cell_pid, min_width=60, xalign=1.0),
+            col(view, "CPU", self._text_cell(min_width=60, xalign=1.0), self._cell_cpu),
+            col(view, "Memory", self._text_cell(min_width=80, xalign=1.0), self._cell_mem),
+            col(view, "PID", self._text_cell(min_width=60, xalign=1.0), self._cell_pid),
         ]
-        col("Description", Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.END),
-            self._cell_desc, expand=True, min_width=200)
+        col(view, "Description", self._text_cell(min_width=200), self._cell_desc, expand=True)
 
-        scrolled = Gtk.ScrolledWindow(hexpand=True, vexpand=True, child=tv)
+        scrolled = Gtk.ScrolledWindow(hexpand=True, vexpand=True, child=view)
 
         # Empty / loading states
         self.svc_stack = Gtk.Stack(vexpand=True)
@@ -410,37 +406,24 @@ class MainWindow(Gtk.ApplicationWindow):
 
     # -- scripts page -----------------------------------------------------
     def _build_scripts_page(self) -> Gtk.Widget:
-        self.scr_model = Gtk.ListStore(str, str)
-        tv = Gtk.TreeView(model=self.scr_model, enable_search=False)
-        tv.get_selection().connect("changed", lambda *_: self._on_script_selected())
-        tv.connect("row-activated", lambda *_: self.on_script_run())
-        # Capture phase: Shift+Enter must be seen before the tree view's own key bindings.
+        self.scr_store = Gio.ListStore.new(ListRow)
+        self.scr_sel = Gtk.SingleSelection(model=self.scr_store, autoselect=False, can_unselect=True)
+        self.scr_sel.connect("selection-changed", lambda *_: self._on_script_selected())
+        view = self._new_column_view(self.scr_sel)
+        view.connect("activate", lambda *_: self.on_script_run())
+        # Capture phase: Shift+Enter must be seen before the list's own key bindings.
         keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
         keys.connect("key-pressed", self._on_scripts_key_press)
-        tv.add_controller(keys)
-        self._add_context_menu(tv)
-        self.scr_view = tv
+        view.add_controller(keys)
+        self.scr_view = view
 
-        icon_r = Gtk.CellRendererPixbuf()
-        icon_col = Gtk.TreeViewColumn("")
-        icon_col.pack_start(icon_r, False)
-        icon_col.set_cell_data_func(icon_r, self._cell_script_icon)
-        icon_col.set_fixed_width(28)
-        icon_col.set_sizing(Gtk.TreeViewColumnSizing.FIXED)
-        tv.append_column(icon_col)
+        col = self._add_column
+        col(view, "", Gtk.Image, self._cell_script_icon, fixed_width=28, resizable=False)
+        col(view, "Script", self._text_cell(min_width=200), self._cell_script_name)
+        col(view, "Path", self._text_cell(ellipsize=Pango.EllipsizeMode.MIDDLE),
+            self._cell_script_path, expand=True)
 
-        name_r = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.END, weight=Pango.Weight.BOLD)
-        name_col = Gtk.TreeViewColumn("Script", name_r, text=SCOL_NAME)
-        name_col.set_resizable(True)
-        name_col.set_min_width(200)
-        tv.append_column(name_col)
-        path_r = Gtk.CellRendererText(ellipsize=Pango.EllipsizeMode.MIDDLE)
-        path_col = Gtk.TreeViewColumn("Path", path_r)
-        path_col.set_cell_data_func(path_r, self._cell_script_path)
-        path_col.set_expand(True)
-        tv.append_column(path_col)
-
-        scrolled = Gtk.ScrolledWindow(hexpand=True, vexpand=True, child=tv)
+        scrolled = Gtk.ScrolledWindow(hexpand=True, vexpand=True, child=view)
 
         add_btn = Gtk.Button(label="_Add Script…", use_underline=True, action_name="win.script-add")
         add_btn.add_css_class("suggested-action")
@@ -490,19 +473,108 @@ class MainWindow(Gtk.ApplicationWindow):
         return page
 
     # ------------------------------------------------------------------
-    # Cell renderers
+    # List views and cells
     # ------------------------------------------------------------------
-    def _row_info(self, model, it):
-        return self.services.get(model[it][COL_NAME])
+    def _new_column_view(self, selection: Gtk.SingleSelection) -> Gtk.ColumnView:
+        view = Gtk.ColumnView(model=selection, reorderable=False)
+        self._cells[view] = {}
+        self._add_context_menu(view)
+        return view
 
-    def _cell_pin(self, _c, cell, model, it, *_):
-        cell.set_property("visible", not model[it][COL_SEP] and self.services.is_pinned(model[it][COL_NAME]))
+    def _add_column(self, view: Gtk.ColumnView, title: str, setup: CellSetup, update: CellUpdate, *,
+                    expand: bool = False, fixed_width: int = 0, resizable: bool = True) -> Gtk.ColumnViewColumn:
+        """Append a column whose cells are built by ``setup`` and filled by ``update``.
 
-    def _styled(self, cell, model, it, text: str, color: str | None = None,
+        Bound cells are remembered so that _refresh_cells() can re-run ``update``
+        when the data behind them (service state, selection, …) changes.
+        """
+        cells = self._cells[view]
+        selection = view.get_model()
+        factory = Gtk.SignalListItemFactory()
+        factory.connect("setup", lambda _f, item: item.set_child(setup()))
+
+        def bind(_f, item: Gtk.ListItem) -> None:
+            cells[item] = update
+            update(item.get_child(), item.get_item(), item.get_position() == selection.get_selected())
+
+        factory.connect("bind", bind)
+        factory.connect("unbind", lambda _f, item: cells.pop(item, None))
+        column = Gtk.ColumnViewColumn(title=title, factory=factory, expand=expand, resizable=resizable)
+        if fixed_width:
+            column.set_fixed_width(fixed_width)
+        view.append_column(column)
+        return column
+
+    @staticmethod
+    def _text_cell(min_width: int = 0, xalign: float = 0.0,
+                   ellipsize: Pango.EllipsizeMode = Pango.EllipsizeMode.END) -> CellSetup:
+        def setup() -> Gtk.Label:
+            label = Gtk.Label(xalign=xalign, ellipsize=ellipsize)
+            if min_width:
+                label.set_size_request(min_width, -1)
+            return label
+        return setup
+
+    def _refresh_cells(self, view: Gtk.ColumnView) -> None:
+        """Re-fill the visible cells of ``view`` from the current data."""
+        selected = view.get_model().get_selected()
+        for item, update in list(self._cells[view].items()):
+            update(item.get_child(), item.get_item(), item.get_position() == selected)
+
+    @staticmethod
+    def _select_row(view: Gtk.ColumnView, position: int) -> None:
+        """Select ``position``, scroll it into view and move the keyboard cursor there."""
+        if hasattr(view, "scroll_to"):  # GTK >= 4.12
+            view.scroll_to(position, None, Gtk.ListScrollFlags.FOCUS | Gtk.ListScrollFlags.SELECT, None)
+        else:
+            view.get_model().set_selected(position)
+
+    def _is_divider(self, view: Gtk.ColumnView, position: int) -> bool:
+        if view is not self.svc_view or position >= self.svc_store.get_n_items():
+            return False
+        return self.svc_store.get_item(position).separator
+
+    def _row_at(self, view: Gtk.ColumnView, x: float, y: float) -> int | None:
+        """Position of the row at (x, y) in ``view``'s coordinates, if any."""
+        owners: dict[Gtk.Widget, int] = {}
+        for item in self._cells[view]:
+            # The cell content, its cell widget (padding included) and its row widget.
+            widget = item.get_child()
+            for _ in range(3):
+                if widget is None or widget is view:
+                    break
+                owners[widget] = item.get_position()
+                widget = widget.get_parent()
+        widget = view.pick(x, y, Gtk.PickFlags.DEFAULT)
+        while widget is not None and widget is not view:
+            if widget in owners:
+                return owners[widget]
+            widget = widget.get_parent()
+        return None
+
+    def _row_bounds(self, view: Gtk.ColumnView, position: int):
+        """Bounds of a cell of the row at ``position`` in ``view``'s coordinates, if it is shown."""
+        for item in self._cells[view]:
+            if item.get_position() != position:
+                continue
+            content = item.get_child()
+            cell = content.get_parent() or content
+            if cell.get_mapped():
+                ok, rect = cell.compute_bounds(view)
+                if ok:
+                    return rect
+        return None
+
+    # -- cell contents ---------------------------------------------------------
+    def _cell_pin(self, image: Gtk.Image, row: ListRow, _selected: bool) -> None:
+        image.set_visible(not row.separator and self.services.is_pinned(row.name))
+
+    @staticmethod
+    def _styled(label: Gtk.Label, selected: bool, text: str, color: str | None = None,
                 alpha: int | None = None, bold: bool = False) -> None:
-        """Set cell markup; colours are dropped on the selected row for contrast."""
+        """Set label markup; colours are dropped on the selected row for contrast."""
         attrs = ""
-        if not self.svc_view.get_selection().iter_is_selected(it):
+        if not selected:
             if color:
                 attrs += f' foreground="{color}"'
             if alpha:
@@ -510,71 +582,70 @@ class MainWindow(Gtk.ApplicationWindow):
         if bold:
             attrs += ' weight="bold"'
         esc = GLib.markup_escape_text(text)
-        cell.set_property("markup", f"<span{attrs}>{esc}</span>" if attrs else esc)
+        label.set_markup(f"<span{attrs}>{esc}</span>" if attrs else esc)
 
-    def _cell_name(self, _c, cell, model, it, *_):
-        if model[it][COL_SEP]:
-            cell.set_property("markup", '<small><span alpha="55%">▲ pinned · systemctl ▼</span></small>')
-            return
-        name = model[it][COL_NAME]
-        if self.services.is_pinned(name):
-            self._styled(cell, model, it, name, C_ACCENT, bold=True)
+    def _cell_name(self, label: Gtk.Label, row: ListRow, selected: bool) -> None:
+        if row.separator:
+            label.set_markup('<small><span alpha="55%">▲ pinned · systemctl ▼</span></small>')
+        elif self.services.is_pinned(row.name):
+            self._styled(label, selected, row.name, C_ACCENT, bold=True)
         else:
-            self._styled(cell, model, it, name)
+            self._styled(label, selected, row.name)
 
-    def _cell_active(self, _c, cell, model, it, *_):
-        if model[it][COL_SEP]:
-            cell.set_property("text", "")
+    def _cell_active(self, label: Gtk.Label, row: ListRow, selected: bool) -> None:
+        if row.separator:
+            label.set_text("")
             return
-        name = model[it][COL_NAME]
-        info = self.services.get(name)
-        if name in self.busy:
-            self._styled(cell, model, it, "◌ working…", alpha=60)
+        if row.name in self.busy:
+            self._styled(label, selected, "◌ working…", alpha=60)
             return
+        info = self.services.get(row.name)
         color = active_color(info.active)
         if color:
-            self._styled(cell, model, it, f"● {info.active}", color, bold=info.active == "failed")
+            self._styled(label, selected, f"● {info.active}", color, bold=info.active == "failed")
         else:
-            self._styled(cell, model, it, f"○ {info.active}", alpha=55)
+            self._styled(label, selected, f"○ {info.active}", alpha=55)
 
-    def _cell_unit(self, _c, cell, model, it, *_):
-        if model[it][COL_SEP]:
-            cell.set_property("text", "")
+    def _cell_unit(self, label: Gtk.Label, row: ListRow, selected: bool) -> None:
+        if row.separator:
+            label.set_text("")
             return
-        info = self._row_info(model, it)
+        info = self.services.get(row.name)
         color = UNIT_COLORS.get(info.unit)
-        self._styled(cell, model, it, info.unit, color, alpha=None if color else 55)
+        self._styled(label, selected, info.unit, color, alpha=None if color else 55)
 
-    def _metric_cell(self, cell, model, it, fmt: Callable) -> None:
-        info = None if model[it][COL_SEP] else self._row_info(model, it)
-        cell.set_property("text", fmt(info) if info is not None and info.pid else "")
+    def _metric_cell(self, label: Gtk.Label, row: ListRow, fmt: Callable) -> None:
+        info = None if row.separator else self.services.get(row.name)
+        label.set_text(fmt(info) if info is not None and info.pid else "")
 
-    def _cell_cpu(self, _c, cell, model, it, *_):
-        self._metric_cell(cell, model, it, lambda i: f"{i.cpu:.1f} %")
+    def _cell_cpu(self, label: Gtk.Label, row: ListRow, _selected: bool) -> None:
+        self._metric_cell(label, row, lambda i: f"{i.cpu:.1f} %")
 
-    def _cell_mem(self, _c, cell, model, it, *_):
-        self._metric_cell(cell, model, it, lambda i: f"{i.mem_mb:.1f} MB")
+    def _cell_mem(self, label: Gtk.Label, row: ListRow, _selected: bool) -> None:
+        self._metric_cell(label, row, lambda i: f"{i.mem_mb:.1f} MB")
 
-    def _cell_pid(self, _c, cell, model, it, *_):
-        self._metric_cell(cell, model, it, lambda i: str(i.pid))
+    def _cell_pid(self, label: Gtk.Label, row: ListRow, _selected: bool) -> None:
+        self._metric_cell(label, row, lambda i: str(i.pid))
 
-    def _cell_desc(self, _c, cell, model, it, *_):
-        if model[it][COL_SEP]:
-            cell.set_property("text", "")
+    def _cell_desc(self, label: Gtk.Label, row: ListRow, selected: bool) -> None:
+        if row.separator:
+            label.set_text("")
             return
-        self._styled(cell, model, it, self._row_info(model, it).description, alpha=70)
+        self._styled(label, selected, self.services.get(row.name).description, alpha=70)
 
-    def _cell_script_icon(self, _c, cell, model, it, *_):
-        exists = Script(model[it][SCOL_NAME], model[it][SCOL_PATH]).exists
-        cell.set_property("icon-name", "utilities-terminal-symbolic" if exists else "dialog-warning-symbolic")
+    def _cell_script_icon(self, image: Gtk.Image, row: ListRow, _selected: bool) -> None:
+        exists = Script(row.name, row.path).exists
+        image.set_from_icon_name("utilities-terminal-symbolic" if exists else "dialog-warning-symbolic")
 
-    def _cell_script_path(self, _c, cell, model, it, *_):
-        path = model[it][SCOL_PATH]
-        esc = GLib.markup_escape_text(path)
-        if Script("", path).exists:
-            cell.set_property("markup", f'<span alpha="70%">{esc}</span>')
+    def _cell_script_name(self, label: Gtk.Label, row: ListRow, _selected: bool) -> None:
+        label.set_markup(f"<b>{GLib.markup_escape_text(row.name)}</b>")
+
+    def _cell_script_path(self, label: Gtk.Label, row: ListRow, _selected: bool) -> None:
+        esc = GLib.markup_escape_text(row.path)
+        if Script("", row.path).exists:
+            label.set_markup(f'<span alpha="70%">{esc}</span>')
         else:
-            cell.set_property("markup", f'<span foreground="{C_ERROR}">{esc}  (missing)</span>')
+            label.set_markup(f'<span foreground="{C_ERROR}">{esc}  (missing)</span>')
 
     # ------------------------------------------------------------------
     # Status bar
@@ -600,7 +671,7 @@ class MainWindow(Gtk.ApplicationWindow):
             total = len(self._visible_services[0]) + len(self._visible_services[1])
             text = f"{total} services · {pinned} pinned"
         else:
-            text = f"{len(self.scr_model)} of {len(self.scripts.scripts)} scripts"
+            text = f"{self.scr_store.get_n_items()} of {len(self.scripts.scripts)} scripts"
         if self.query:
             text += f" · filter “{self.query}”"
         self.counts_label.set_text(text)
@@ -674,18 +745,16 @@ class MainWindow(Gtk.ApplicationWindow):
             selected = self.selected_service()
             self._visible_services = (pinned, system)
             self._pinned_count = len(pinned)
-            self._populating = True
-            self.svc_model.clear()
-            for name in pinned:
-                self.svc_model.append([name, False])
+            rows = [ListRow(name) for name in pinned]
             if pinned and system:
-                self.svc_model.append(["", True])
-            for name in system:
-                self.svc_model.append([name, False])
+                rows.append(ListRow("", separator=True))
+            rows += [ListRow(name) for name in system]
+            self._populating = True
+            self.svc_store.splice(0, self.svc_store.get_n_items(), rows)
             self._populating = False
             self._select_service(selected or (visible[0] if visible else None))
         else:
-            self.svc_view.queue_draw()
+            self._refresh_cells(self.svc_view)
 
         if not self._loaded:
             self.svc_stack.set_visible_child_name("loading")
@@ -695,51 +764,61 @@ class MainWindow(Gtk.ApplicationWindow):
         self._update_counts()
 
     def _select_service(self, name: str | None) -> None:
-        sel = self.svc_view.get_selection()
-        for row in self.svc_model:
-            if not row[COL_SEP] and row[COL_NAME] == name:
-                sel.select_iter(row.iter)
-                self.svc_view.set_cursor(row.path, None, False)
+        """Select ``name``, or the first service when it is not listed."""
+        first = None
+        for position in range(self.svc_store.get_n_items()):
+            row = self.svc_store.get_item(position)
+            if row.separator:
+                continue
+            if row.name == name:
+                self._select_row(self.svc_view, position)
                 return
-        for row in self.svc_model:
-            if not row[COL_SEP]:
-                sel.select_iter(row.iter)
-                self.svc_view.set_cursor(row.path, None, False)
-                return
+            if first is None:
+                first = position
+        if first is not None:
+            self._select_row(self.svc_view, first)
 
-    def _on_service_activated(self, _view, path, _column) -> None:
-        if not self.svc_model[path][COL_SEP]:
-            self.on_svc_status()
+    def _bind_service_row(self, _factory, row: Gtk.ColumnViewRow) -> None:
+        divider = row.get_item().separator
+        row.set_selectable(not divider)
+        row.set_activatable(not divider)
 
-    def _on_service_cursor(self, view: Gtk.TreeView) -> None:
-        """Keep the keyboard cursor off the divider row (skip over it)."""
+    def _on_service_selection_changed(self, selection: Gtk.SingleSelection, *_a) -> None:
         if self._populating:
             return
-        path, _col = view.get_cursor()
-        if path is None:
+        position = selection.get_selected()
+        if self._is_divider(self.svc_view, position):
+            # GTK < 4.12 has no per-row "selectable": undo selecting the divider.
+            previous = self._last_selected
+            ok = previous < self.svc_store.get_n_items() and not self._is_divider(self.svc_view, previous)
+            selection.set_selected(previous if ok else Gtk.INVALID_LIST_POSITION)
             return
-        idx = path.get_indices()[0]
-        if not self.svc_model[idx][COL_SEP]:
-            self._last_cursor = idx
-            return
-        step = 1 if idx >= self._last_cursor else -1
+        self._last_selected = position
+        self._on_service_selected()
+        self._refresh_cells(self.svc_view)
 
-        def skip() -> bool:
-            cur, _c = view.get_cursor()
-            if cur is None or cur.get_indices()[0] != idx or not self.svc_model[idx][COL_SEP]:
-                return False  # cursor moved meanwhile
-            target = idx + step if 0 <= idx + step < len(self.svc_model) else idx - step
-            if 0 <= target < len(self.svc_model):
-                view.set_cursor(Gtk.TreePath(target), None, False)
+    def _on_service_activated(self, _view, position: int) -> None:
+        if not self._is_divider(self.svc_view, position):
+            self.on_svc_status()
+
+    def _on_services_key_press(self, _ctrl, keyval: int, _keycode: int, state) -> bool:
+        """Up / Down step over the divider row instead of stopping on it."""
+        step = {Gdk.KEY_Up: -1, Gdk.KEY_KP_Up: -1, Gdk.KEY_Down: 1, Gdk.KEY_KP_Down: 1}.get(keyval)
+        if step is None or state & Gtk.accelerator_get_default_mod_mask():
             return False
-
-        GLib.idle_add(skip)
+        position = self.svc_sel.get_selected()
+        count = self.svc_store.get_n_items()
+        if position >= count or not self._is_divider(self.svc_view, position + step):
+            return False
+        if 0 <= position + 2 * step < count:
+            self._select_row(self.svc_view, position + 2 * step)
+        return True
 
     def selected_service(self) -> str | None:
-        model, it = self.svc_view.get_selection().get_selected()
-        if it is None or model[it][COL_SEP]:
+        row = self.svc_sel.get_selected_item()
+        if row is None or row.separator:
             return None
-        return model[it][COL_NAME]
+        return row.name
 
     def _on_service_selected(self) -> None:
         name = self.selected_service()
@@ -773,16 +852,12 @@ class MainWindow(Gtk.ApplicationWindow):
     # ------------------------------------------------------------------
     def _populate_scripts(self, select: str | None = None) -> None:
         selected = select or self.selected_script_name()
-        self.scr_model.clear()
         visible = self.scripts.filtered(self.query)
-        for s in visible:
-            self.scr_model.append([s.name, s.path])
+        self.scr_store.splice(0, self.scr_store.get_n_items(), [ListRow(s.name, s.path) for s in visible])
         if visible:
             self.scr_stack.set_visible_child_name("list")
-            target = next((r for r in self.scr_model if r[SCOL_NAME] == selected), None)
-            target = target or self.scr_model[0]
-            self.scr_view.get_selection().select_iter(target.iter)
-            self.scr_view.set_cursor(target.path, None, False)
+            position = next((i for i, s in enumerate(visible) if s.name == selected), 0)
+            self._select_row(self.scr_view, position)
         else:
             self.scr_stack.set_visible_child_name("empty")
             if self.scripts.scripts:
@@ -799,8 +874,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self._update_counts()
 
     def selected_script_name(self) -> str | None:
-        model, it = self.scr_view.get_selection().get_selected()
-        return model[it][SCOL_NAME] if it is not None else None
+        row = self.scr_sel.get_selected_item()
+        return row.name if row is not None else None
 
     def selected_script(self) -> Script | None:
         name = self.selected_script_name()
@@ -1032,7 +1107,7 @@ class MainWindow(Gtk.ApplicationWindow):
             return
         self.busy.add(name)
         self._update_actions()
-        self.svc_view.queue_draw()
+        self._refresh_cells(self.svc_view)
         self.set_status(f"Running systemctl {action} {name}…", busy=True)
 
         def done(result, error) -> None:
@@ -1234,7 +1309,7 @@ class MainWindow(Gtk.ApplicationWindow):
     # ------------------------------------------------------------------
     # Context menu
     # ------------------------------------------------------------------
-    def _add_context_menu(self, view: Gtk.TreeView) -> None:
+    def _add_context_menu(self, view: Gtk.ColumnView) -> None:
         """Right click, the Menu key and Shift+F10 open the list's context menu."""
         click = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
         click.connect("pressed", self._on_list_right_click, view)
@@ -1246,16 +1321,15 @@ class MainWindow(Gtk.ApplicationWindow):
         view.add_controller(keys)
 
     def _on_list_right_click(self, gesture: Gtk.GestureClick, _n: int, x: float, y: float,
-                             view: Gtk.TreeView) -> None:
+                             view: Gtk.ColumnView) -> None:
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
-        bx, by = view.convert_widget_to_bin_window_coords(int(x), int(y))
-        hit = view.get_path_at_pos(bx, by)
-        if hit is not None:
+        position = self._row_at(view, x, y)
+        if position is not None and not self._is_divider(view, position):
             view.grab_focus()
-            view.set_cursor(hit[0], None, False)
+            self._select_row(view, position)
         self._popup_context_menu(view, (x, y))
 
-    def _popup_context_menu(self, view: Gtk.TreeView, at: tuple[float, float] | None = None) -> bool:
+    def _popup_context_menu(self, view: Gtk.ColumnView, at: tuple[float, float] | None = None) -> bool:
         menu = Gio.Menu()
         if view is self.svc_view:
             name = self.selected_service()
@@ -1287,12 +1361,11 @@ class MainWindow(Gtk.ApplicationWindow):
             menu.append_section(None, more)
 
         if at is None:  # from the keyboard: below the selected row
-            path, _col = view.get_cursor()
-            x, y = view.get_width() / 2, view.get_height() / 2
-            if path is not None:
-                rect = view.get_cell_area(path, None)
-                x, y = view.convert_bin_window_to_widget_coords(rect.x + 24, rect.y + rect.height)
-            at = (x, y)
+            rect = self._row_bounds(view, view.get_model().get_selected())
+            if rect is not None:
+                at = (24, rect.get_y() + rect.get_height())
+            else:
+                at = (view.get_width() / 2, view.get_height() / 2)
         _popover_at(menu, view, *at)
         return True
 
