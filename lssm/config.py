@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import APP_NAME, __version__
 from .prefs import PREFS_FILENAME
+from .toolkits import TOOLKITS
 
 _EPILOG = """\
 Keyboard shortcuts (when the text cursor is not in a text field):
@@ -36,6 +37,7 @@ Keyboard shortcuts (when the text cursor is not in a text field):
 Examples:
   lssm-gui
   lssm-gui --no-log
+  lssm-gui --toolkit qt
   lssm-gui --config /path/to/services.conf
   lssm-gui --log /path/to/audit.log --scripts /path/to/scripts.conf
 """
@@ -56,6 +58,7 @@ class Paths:
 class Options:
     no_log: bool
     paths: Paths
+    toolkit: str | None = None  # --toolkit: overrides the saved setting for this run
 
 
 def _real_home() -> Path:
@@ -115,7 +118,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="lssm-gui",
         description=(
-            f"{APP_NAME} - GTK application to monitor, manage, inspect and log "
+            f"{APP_NAME} - GTK / Qt application to monitor, manage, inspect and log "
             "systemd services and to manage and run user scripts."
         ),
         epilog=_EPILOG,
@@ -140,6 +143,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Override the scripts config file; a directory means "
              "DIR/scripts.conf (default: ~/.config/service_manager/scripts.conf).",
     )
+    parser.add_argument(
+        "--toolkit", choices=TOOLKITS,
+        help="GUI toolkit for this run only, overriding the Toolkit setting "
+             "from the main menu (saved in lssm-gui.conf).",
+    )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return parser
 
@@ -149,4 +157,5 @@ def parse_args(argv: list[str] | None = None) -> Options:
     return Options(
         no_log=ns.no_log,
         paths=resolve_paths(ns.config, ns.log, ns.scripts),
+        toolkit=ns.toolkit,
     )

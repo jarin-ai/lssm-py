@@ -15,20 +15,11 @@ from .. import fsutil  # noqa: E402
 from ..config import Options  # noqa: E402
 from ..prefs import PrefsStore  # noqa: E402
 from ..scripts import Script, ScriptStore  # noqa: E402
-from ..services import (TRANSITIONAL_STATES, ServiceStore, list_unit_files,  # noqa: E402
-                        merge_names, past_tense, query_services)
+from ..services import (ServiceStore, list_unit_files, merge_names,  # noqa: E402
+                        past_tense, query_services)
+from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, TERMINATED_NOTE,  # noqa: E402
+                        UNIT_COLORS, active_color)
 from . import dialogs  # noqa: E402
-
-AUTO_REFRESH_SECONDS = 5
-
-# Colours roughly following the GNOME palette (readable on light and dark themes).
-C_SUCCESS = "#2ec27e"
-C_ERROR = "#e01b24"
-C_WARN = "#e5a50a"
-C_ACCENT = "#9141ac"
-
-ACTIVE_COLORS = {"active": C_SUCCESS, "failed": C_ERROR}
-UNIT_COLORS = {"enabled": C_SUCCESS, "masked": C_ERROR, "static": C_WARN, "indirect": C_WARN}
 
 STATUS_ICONS = {
     "info": "dialog-information-symbolic",
@@ -76,7 +67,8 @@ def _empty_state(icon: str, title: str, subtitle: str,
 
 
 class MainWindow(Gtk.ApplicationWindow):
-    def __init__(self, app: Gtk.Application, options: Options, settings: PrefsStore) -> None:
+    def __init__(self, app: Gtk.Application, options: Options, settings: PrefsStore,
+                 notice: str | None = None) -> None:
         super().__init__(application=app, title=APP_NAME)
         self.options = options
         self.settings = settings
@@ -120,7 +112,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self._populate_scripts()
         self._update_actions()
         self.set_status("Loading services…", "info", busy=True)
-        self.refresh_services(reload_units=True, then=lambda: self.set_status("Ready.", "info"))
+        self.refresh_services(reload_units=True, then=lambda: self.set_status(
+            notice or "Ready.", "warning" if notice else "info"))
         self._initialized = True
 
     # ------------------------------------------------------------------
@@ -197,6 +190,10 @@ class MainWindow(Gtk.ApplicationWindow):
         theme_section.append("_Light", "app.theme::light")
         theme_section.append("_Dark", "app.theme::dark")
         menu.append_section("Theme", theme_section)
+        toolkit_section = Gio.Menu()
+        toolkit_section.append("_GTK", "app.toolkit::gtk")
+        toolkit_section.append("_Qt", "app.toolkit::qt")
+        menu.append_section("Toolkit (applies after restart)", toolkit_section)
         cfg_section = Gio.Menu()
         cfg_section.append("_Open Config Folder", "win.open-config-dir")
         cfg_section.append("_Clear Config & Logs…", "win.clear-config")
@@ -507,7 +504,7 @@ class MainWindow(Gtk.ApplicationWindow):
         if name in self.busy:
             self._styled(cell, model, it, "◌ working…", alpha=60)
             return
-        color = ACTIVE_COLORS.get(info.active, C_WARN if info.active in TRANSITIONAL_STATES else None)
+        color = active_color(info.active)
         if color:
             self._styled(cell, model, it, f"● {info.active}", color, bold=info.active == "failed")
         else:
@@ -732,7 +729,7 @@ class MainWindow(Gtk.ApplicationWindow):
             pin = "  ·  pinned" if self.services.is_pinned(name) else ""
             self.d_name.set_markup(f"<b>{esc(name)}</b><span alpha='60%'>.service{pin}</span>")
             self.d_desc.set_text(info.description)
-            a_col = ACTIVE_COLORS.get(info.active, C_WARN if info.active in TRANSITIONAL_STATES else "gray")
+            a_col = active_color(info.active) or "gray"
             u_col = UNIT_COLORS.get(info.unit, "gray")
             self.d_badges.set_markup(
                 f"<span foreground='{a_col}'>● {esc(info.active)}</span>    "
@@ -1121,7 +1118,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def _on_script_finished(self, script: Script, code: int | None, note: str,
                             as_admin: bool = False) -> None:
         self.scripts.log_run(script.name, code, note, as_admin)
-        if note == dialogs.TERMINATED_NOTE:
+        if note == TERMINATED_NOTE:
             self.set_status(f"Script '{script.name}' was terminated.", "warning")
         elif note:
             self.set_status(f"Error: script '{script.name}': {note}", "error")

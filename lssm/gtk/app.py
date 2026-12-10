@@ -11,52 +11,22 @@ from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 from .. import APP_ID, APP_NAME, __version__  # noqa: E402
 from ..config import Options  # noqa: E402
 from ..prefs import THEMES, PrefsStore  # noqa: E402
+from ..toolkits import TOOLKIT_GTK, TOOLKITS, is_available  # noqa: E402
+from ..uicommon import SHORTCUTS, STATUS_COLORS, toolkit_change_message  # noqa: E402
 from .theme import ThemeManager  # noqa: E402
 from .window import MainWindow  # noqa: E402
 
-CSS = b"""
-.details { padding: 8px 14px; }
-.details-title { font-size: 1.05em; }
-.statusbar { padding: 4px 10px; }
-.status-success { color: #26a269; }
-.status-warning { color: #c88800; }
-.status-error { color: #e01b24; font-weight: bold; }
-.empty-title { font-size: 1.5em; font-weight: bold; }
-.empty-state { margin: 24px; }
-.running-indicator { color: #2ec27e; font-weight: bold; }
-"""
-
-# (section title, [(accelerator, description)])
-SHORTCUTS = [
-    ("General", [
-        ("s", "Toggle between Services and Scripts view"),
-        ("f slash <Ctrl>f", "Search (filter by name and description / path)"),
-        ("Escape", "Clear the search filter"),
-        ("r F5", "Refresh systemd cache / reload scripts"),
-        ("d", "Toggle resource columns (CPU / Memory / PID)"),
-        ("p", "Focus the view switcher"),
-        ("c", "Clear config and audit log (asks for confirmation)"),
-        ("h F1", "Keyboard shortcuts"),
-        ("q <Ctrl>q", "Quit"),
-    ]),
-    ("Services", [
-        ("Return", "Show systemctl status of the selected service"),
-        ("<Ctrl>Return", "Start / stop the selected service"),
-        ("<Ctrl>r", "Restart the selected service"),
-        ("<Ctrl>e", "Enable / disable the selected service"),
-        ("j", "Show journalctl logs"),
-        ("i", "Show systemctl status"),
-        ("a", "Pin the service to the top of the list"),
-        ("x Delete", "Unpin the service"),
-        ("Menu <Shift>F10", "Context menu"),
-    ]),
-    ("Scripts", [
-        ("Return", "Run the selected script"),
-        ("<Shift>Return", "Run the selected script as administrator (sudo)"),
-        ("a", "Add a script"),
-        ("x Delete", "Remove the script from config"),
-    ]),
-]
+CSS = (f"""
+.details {{ padding: 8px 14px; }}
+.details-title {{ font-size: 1.05em; }}
+.statusbar {{ padding: 4px 10px; }}
+.status-success {{ color: {STATUS_COLORS["success"]}; }}
+.status-warning {{ color: {STATUS_COLORS["warning"]}; }}
+.status-error {{ color: {STATUS_COLORS["error"]}; font-weight: bold; }}
+.empty-title {{ font-size: 1.5em; font-weight: bold; }}
+.empty-state {{ margin: 24px; }}
+.running-indicator {{ color: #2ec27e; font-weight: bold; }}
+""").encode()
 
 ACCELS = {
     "app.quit": ["<Ctrl>q"],
@@ -82,9 +52,10 @@ def build_shortcuts_window(parent: Gtk.Window) -> Gtk.ShortcutsWindow:
 
 
 class Application(Gtk.Application):
-    def __init__(self, options: Options) -> None:
+    def __init__(self, options: Options, notice: str | None = None) -> None:
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)
         self.options = options
+        self.notice = notice  # shown in the status bar once the window is ready
         self.window: MainWindow | None = None
         self.settings = PrefsStore(options.paths.prefs_file)
         self.theme: ThemeManager | None = None
@@ -99,6 +70,10 @@ class Application(Gtk.Application):
             "theme", GLib.VariantType.new("s"), GLib.Variant.new_string(self.settings.prefs.theme))
         theme_action.connect("change-state", self._on_theme_changed)
         self.add_action(theme_action)
+        toolkit_action = Gio.SimpleAction.new_stateful(
+            "toolkit", GLib.VariantType.new("s"), GLib.Variant.new_string(self.settings.prefs.toolkit))
+        toolkit_action.connect("change-state", self._on_toolkit_changed)
+        self.add_action(toolkit_action)
 
         provider = Gtk.CssProvider()
         provider.load_from_data(CSS)
@@ -115,7 +90,7 @@ class Application(Gtk.Application):
 
     def do_activate(self) -> None:
         if self.window is None:
-            self.window = MainWindow(self, self.options, self.settings)
+            self.window = MainWindow(self, self.options, self.settings, self.notice)
         self.window.present()
 
     def _on_quit(self, *_a) -> None:
@@ -135,6 +110,18 @@ class Application(Gtk.Application):
             self.window.save_setting(theme=theme)
         else:
             self.settings.update(theme=theme)
+
+    def _on_toolkit_changed(self, action: Gio.SimpleAction, value: GLib.Variant) -> None:
+        """Only saved here: the toolkit is chosen at startup, so it applies after a restart."""
+        toolkit = value.get_string()
+        if toolkit not in TOOLKITS or toolkit == action.get_state().get_string():
+            return
+        action.set_state(value)
+        if self.window is not None:
+            self.window.save_setting(toolkit=toolkit)
+            self.window.set_status(*toolkit_change_message(toolkit, TOOLKIT_GTK, is_available(toolkit)))
+        else:
+            self.settings.update(toolkit=toolkit)
 
     def _on_shortcuts(self, *_a) -> None:
         build_shortcuts_window(self.window).show_all()

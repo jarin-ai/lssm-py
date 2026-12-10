@@ -8,12 +8,15 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from lssm import fsutil, prefs, services
+from lssm import __main__ as entry
+from lssm import fsutil, prefs, services, toolkits
 from lssm.audit import AuditLog
 from lssm.config import parse_args, resolve_paths
 from lssm.scripts import (ElevationError, ScriptStore, build_run_argv, invalid_name_reason,
                           normalize_path, parse_scripts)
 from lssm.services import ServiceStore, parse_show_output, past_tense
+from lssm.termtext import TerminalText
+from lssm.uicommon import accel_label, classify_log_line, toolkit_change_message
 
 
 def completed(stdout: str = "", stderr: str = "", rc: int = 0) -> subprocess.CompletedProcess:
@@ -307,15 +310,16 @@ class PrefsTests(TmpDirTest):
     def test_parse(self) -> None:
         self.assertEqual(prefs.parse_prefs(""), prefs.Preferences())
         parsed = prefs.parse_prefs(
-            "# comment\n theme = Dark \nshow_resources=no\nauto_refresh=TRUE\n"
+            "# comment\n toolkit = Qt \n theme = Dark \nshow_resources=no\nauto_refresh=TRUE\n"
             "journal_lines=200  # lines\nwindow_width=1200\nwindow_height=800\nwindow_maximized=1\n")
         self.assertEqual(parsed, prefs.Preferences(
-            theme="dark", show_resources=False, auto_refresh=True, journal_lines=200,
+            toolkit="qt", theme="dark", show_resources=False, auto_refresh=True, journal_lines=200,
             window_width=1200, window_height=800, window_maximized=True))
 
     def test_parse_invalid_values_fall_back(self) -> None:
-        parsed = prefs.parse_prefs("theme=purple\nshow_resources=maybe\njournal_lines=abc\n"
+        parsed = prefs.parse_prefs("toolkit=tk\ntheme=purple\nshow_resources=maybe\njournal_lines=abc\n"
                                    "bogus line\nunknown=1\nwindow_width=5\njournal_lines=999999\n")
+        self.assertEqual(parsed.toolkit, toolkits.TOOLKIT_GTK)
         self.assertEqual(parsed.theme, prefs.THEME_SYSTEM)
         self.assertTrue(parsed.show_resources)
         self.assertEqual(parsed.journal_lines, prefs.JOURNAL_LINES_RANGE[1])
@@ -324,7 +328,7 @@ class PrefsTests(TmpDirTest):
     def test_load_missing_and_round_trip(self) -> None:
         path = self.tmp / "cfg" / "lssm-gui.conf"
         self.assertEqual(prefs.load_prefs(path), prefs.Preferences())
-        saved = prefs.Preferences(theme="light", show_resources=False, auto_refresh=True,
+        saved = prefs.Preferences(toolkit="qt", theme="light", show_resources=False, auto_refresh=True,
                                   journal_lines=500, window_width=900, window_height=700,
                                   window_maximized=True)
         prefs.save_prefs(path, saved)
@@ -382,6 +386,103 @@ class PrefsTests(TmpDirTest):
         (css / "gtk-dark.css").write_text("")
         self.assertTrue(prefs.has_dark_variant("Foo", dirs))
         self.assertTrue(prefs.has_dark_variant("Adwaita", dirs))
+
+
+class ToolkitTests(TmpDirTest):
+    def test_cli_override(self) -> None:
+        self.assertIsNone(parse_args([]).toolkit)
+        self.assertEqual(parse_args(["--toolkit", "qt"]).toolkit, "qt")
+        with self.assertRaises(SystemExit), mock.patch("sys.stderr"):
+            parse_args(["--toolkit", "tk"])
+
+    def test_binding_order(self) -> None:
+        self.assertEqual(toolkits.qt_binding_candidates({}), ["PyQt6", "PySide6"])
+        self.assertEqual(toolkits.qt_binding_candidates({"QT_API": "pyside6"}), ["PySide6", "PyQt6"])
+
+    def test_is_available_imports_nothing(self) -> None:
+        found = {"gi"}
+        find = lambda name: object() if name in found else None  # noqa: E731
+        self.assertTrue(toolkits.is_available("gtk", find))
+        self.assertFalse(toolkits.is_available("qt", find))
+        found.add("PySide6")
+        self.assertTrue(toolkits.is_available("qt", find))
+
+    def test_change_message(self) -> None:
+        self.assertIn("Restart", toolkit_change_message("qt", "gtk", True)[0])
+        self.assertEqual(toolkit_change_message("qt", "gtk", False)[1], "warning")
+        self.assertIn("nothing changes", toolkit_change_message("gtk", "gtk", True)[0])
+
+    def _main(self, saved: str, available: set[str], *args: str) -> tuple[int, list[str]]:
+        prefs.save_prefs(self.tmp / "lssm-gui.conf", prefs.Preferences(toolkit=saved))
+        loaded: list[str] = []
+
+        def loader(tk):
+            def load():
+                loaded.append(tk)
+                return None if tk in available else f"{tk} missing"
+            return load
+
+        run = lambda options, notice: (loaded.append(f"run:{notice is not None}"), 0)[1]  # noqa: E731
+        with mock.patch.object(entry, "_load_gtk", loader("gtk")), \
+                mock.patch.object(entry, "_load_qt", loader("qt")), \
+                mock.patch.object(entry, "_run_gtk", run), mock.patch.object(entry, "_run_qt", run), \
+                mock.patch("sys.stderr"):
+            code = entry.main(["--no-log", "--config", str(self.tmp / "svc.conf"), *args])
+        return code, loaded
+
+    def test_main_loads_only_the_selected_toolkit(self) -> None:
+        self.assertEqual(self._main("qt", {"gtk", "qt"}), (0, ["qt", "run:False"]))
+        self.assertEqual(self._main("gtk", {"gtk", "qt"}), (0, ["gtk", "run:False"]))
+        self.assertEqual(self._main("gtk", {"gtk", "qt"}, "--toolkit", "qt"), (0, ["qt", "run:False"]))
+
+    def test_main_falls_back_unless_explicit(self) -> None:
+        self.assertEqual(self._main("qt", {"gtk"}), (0, ["qt", "gtk", "run:True"]))
+        self.assertEqual(self._main("gtk", {"gtk"}, "--toolkit", "qt"), (1, ["qt"]))
+        self.assertEqual(self._main("gtk", set()), (1, ["gtk", "qt"]))
+
+
+class UiCommonTests(unittest.TestCase):
+    def test_classify_log_line(self) -> None:
+        self.assertEqual(classify_log_line("     Active: active (running) since"), "ok")
+        self.assertEqual(classify_log_line("     Active: failed (Result: exit-code)"), "error")
+        self.assertEqual(classify_log_line("     Active: inactive (dead)"), "warn")
+        self.assertEqual(classify_log_line("Dec 10 x[1]: Permission denied"), "error")
+        self.assertEqual(classify_log_line("Dec 10 x[1]: warning: low disk"), "warn")
+        self.assertIsNone(classify_log_line("Dec 10 x[1]: started"))
+
+    def test_accel_label(self) -> None:
+        self.assertEqual(accel_label("f slash <Ctrl>f"), "F, /, Ctrl+F")
+        self.assertEqual(accel_label("<Ctrl>Return"), "Ctrl+Enter")
+        self.assertEqual(accel_label("Menu <Shift>F10"), "Menu, Shift+F10")
+
+
+class TerminalTextTests(unittest.TestCase):
+    def feed(self, *chunks: str) -> tuple[list[str], str]:
+        term = TerminalText()
+        done: list[str] = []
+        for chunk in chunks:
+            done += term.feed(chunk)
+        return done, term.line
+
+    def test_lines_and_partial_line(self) -> None:
+        self.assertEqual(self.feed("a\r\nb\n", "Password: "), (["a", "b"], "Password: "))
+
+    def test_carriage_return_overwrites(self) -> None:
+        self.assertEqual(self.feed("10%\r50%\r100%\n"), (["100%"], ""))
+        self.assertEqual(self.feed("abcdef\rXY"), ([], "XYcdef"))
+
+    def test_backspace_and_tab(self) -> None:
+        self.assertEqual(self.feed("abc\b\b \b"), ([], "a c"))
+        self.assertEqual(self.feed("a\tb"), ([], "a       b"))
+
+    def test_escape_sequences_dropped_even_when_split(self) -> None:
+        self.assertEqual(self.feed("\x1b[1;3", "1mred\x1b[0m ok\n"), (["red ok"], ""))
+        self.assertEqual(self.feed("\x1b]0;title\x07x", "\x1b]2;t\x1b\\y"), ([], "xy"))
+        self.assertEqual(self.feed("\x1b(Bz"), ([], "z"))
+
+    def test_erase_line(self) -> None:
+        self.assertEqual(self.feed("progress 10%\r\x1b[Kdone"), ([], "done"))
+        self.assertEqual(self.feed("abcdef\x1b[3D\x1b[K"), ([], "abc"))
 
 
 if __name__ == "__main__":

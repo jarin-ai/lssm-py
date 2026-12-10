@@ -3,7 +3,7 @@
 Settings live in their own ``key=value`` file next to ``services.conf`` and
 ``scripts.conf``, so the files shared with lssm-tui stay untouched.
 Everything here is GTK-independent so it can be unit tested; the GTK side
-lives in :mod:`lssm.ui.theme`.
+lives in :mod:`lssm.gtk.theme`.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from . import fsutil
+from .toolkits import TOOLKIT_GTK, TOOLKITS
 
 PREFS_FILENAME = "lssm-gui.conf"
 
@@ -30,6 +31,7 @@ _FALSE = {"0", "false", "no", "off"}
 
 @dataclass(frozen=True)
 class Preferences:
+    toolkit: str = TOOLKIT_GTK  # read once at startup; a change applies after a restart
     theme: str = THEME_SYSTEM
     show_resources: bool = True
     auto_refresh: bool = False
@@ -47,6 +49,7 @@ class Preferences:
 
         return replace(
             self,
+            toolkit=self.toolkit if self.toolkit in TOOLKITS else default.toolkit,
             theme=self.theme if self.theme in THEMES else default.theme,
             journal_lines=clamp(self.journal_lines, JOURNAL_LINES_RANGE),
             window_width=clamp(self.window_width, WINDOW_SIZE_RANGE),

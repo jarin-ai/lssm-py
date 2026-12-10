@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
 import signal
 import subprocess
 import threading
@@ -25,6 +24,8 @@ except (ValueError, ImportError):
 
 from ..scripts import (ElevationError, Script, ScriptStore, build_run_argv,  # noqa: E402
                        invalid_name_reason, normalize_path)
+from ..uicommon import (FOLLOW_SECONDS, STATUS_COLORS, TERMINATED_NOTE,  # noqa: E402
+                        classify_log_line, exit_code_from_returncode)
 
 
 def run_in_thread(work: Callable[[], object], done: Callable[[object, BaseException | None], None]) -> None:
@@ -78,10 +79,6 @@ def _header_dialog(parent: Gtk.Window, title: str, subtitle: str = "") -> tuple[
 # Text viewer (journalctl / systemctl status)
 # ---------------------------------------------------------------------------
 
-_LOG_ERROR_RE = re.compile(r"\b(error|failed|failure|fatal|critical|denied|panic)\b", re.I)
-_LOG_WARN_RE = re.compile(r"\b(warn|warning|deprecated|timeout|timed out)\b", re.I)
-
-
 class TextViewerDialog:
     """Read-only monospace viewer with reload, optional line count and follow mode."""
 
@@ -113,7 +110,7 @@ class TextViewerDialog:
         self.follow_btn = None
         if with_lines:
             self.follow_btn = Gtk.ToggleButton(label="Follow")
-            self.follow_btn.set_tooltip_text("Reload automatically every 2 seconds")
+            self.follow_btn.set_tooltip_text(f"Reload automatically every {FOLLOW_SECONDS} seconds")
             self.follow_btn.connect("toggled", self._on_follow_toggled)
             header.pack_end(self.follow_btn)
 
@@ -127,9 +124,9 @@ class TextViewerDialog:
             header.pack_end(box)
 
         self.buffer = Gtk.TextBuffer()
-        self.buffer.create_tag("error", foreground="#e01b24", weight=Pango.Weight.BOLD)
-        self.buffer.create_tag("warn", foreground="#c88800")
-        self.buffer.create_tag("ok", foreground="#26a269", weight=Pango.Weight.BOLD)
+        self.buffer.create_tag("error", foreground=STATUS_COLORS["error"], weight=Pango.Weight.BOLD)
+        self.buffer.create_tag("warn", foreground=STATUS_COLORS["warning"])
+        self.buffer.create_tag("ok", foreground=STATUS_COLORS["success"], weight=Pango.Weight.BOLD)
         view = Gtk.TextView(buffer=self.buffer, editable=False, cursor_visible=False,
                             monospace=True, wrap_mode=Gtk.WrapMode.NONE)
         view.set_left_margin(12)
@@ -187,26 +184,13 @@ class TextViewerDialog:
             end = start.copy()
             if not end.ends_line():
                 end.forward_to_line_end()
-            line = self.buffer.get_text(start, end, False)
-            stripped = line.strip()
-            tag = None
-            if stripped.startswith("Active:"):
-                if " active (" in stripped:
-                    tag = "ok"
-                elif "failed" in stripped:
-                    tag = "error"
-                else:
-                    tag = "warn"
-            elif _LOG_ERROR_RE.search(line):
-                tag = "error"
-            elif _LOG_WARN_RE.search(line):
-                tag = "warn"
+            tag = classify_log_line(self.buffer.get_text(start, end, False))
             if tag:
                 self.buffer.apply_tag_by_name(tag, start, end)
 
     def _on_follow_toggled(self, btn: Gtk.ToggleButton) -> None:
         if btn.get_active() and not self._follow_id:
-            self._follow_id = GLib.timeout_add_seconds(2, self._follow_tick)
+            self._follow_id = GLib.timeout_add_seconds(FOLLOW_SECONDS, self._follow_tick)
             self.reload()
         elif not btn.get_active() and self._follow_id:
             GLib.source_remove(self._follow_id)
@@ -351,9 +335,6 @@ class ScriptEditDialog:
 # ---------------------------------------------------------------------------
 # Script runner
 # ---------------------------------------------------------------------------
-
-TERMINATED_NOTE = "terminated by user"
-
 
 def _exit_code(wait_status: int) -> int:
     try:
@@ -523,7 +504,7 @@ class ScriptRunDialog:
             text = chunk.decode("utf-8", errors="replace")
             GLib.idle_add(self._append, text)
         code = proc.wait()
-        GLib.idle_add(self._finish, 128 - code if code < 0 else code)
+        GLib.idle_add(self._finish, exit_code_from_returncode(code))
 
     def _append(self, text: str) -> bool:
         if self.dialog.get_window() is None:  # window already closed

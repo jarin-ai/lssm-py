@@ -1,6 +1,6 @@
 # lssm-py
 
-A GTK 3 desktop app (Python) for monitoring, managing, and inspecting `systemd` services, and for registering and running your own shell scripts. It is a graphical port of [`lssm-tui`](../lssm-tui) (`service_manager.sh`). It reads and writes the same config files and the same audit log format, so you can use both tools side by side.
+A desktop app (Python, **GTK 3 or Qt 6**) for monitoring, managing, and inspecting `systemd` services, and for registering and running your own shell scripts. It is a graphical port of [`lssm-tui`](../lssm-tui) (`service_manager.sh`). It reads and writes the same config files and the same audit log format, so you can use both tools side by side.
 
 ## Features
 
@@ -15,28 +15,41 @@ A GTK 3 desktop app (Python) for monitoring, managing, and inspecting `systemd` 
 | Search | `f`: case-insensitive filter on name and description/path | Search bar (`f`, `/`, Ctrl+F) that filters both views live |
 | Clear config and logs | `c`, with a prompt | Same. The dialog lists the exact files that will be deleted |
 | Audit log | `[time] ACTION=… TARGET=… RESULT=… DETAILS=…` | Identical format and file |
-| Theme | Follows the terminal | **Follow System**, **Light**, or **Dark** in the main menu. *Follow System* uses the desktop's GTK theme and also honors the desktop-wide dark style preference (XDG portal `color-scheme`, as on GNOME 42+). *Light* and *Dark* use the theme's light or dark variant, switching to a sibling theme such as `Mint-Y-Dark-Orange` when the theme has no built-in dark stylesheet |
-| Remembered settings | None | Theme, resource columns, auto-refresh, journal line count, and window size / maximized state are saved to `lssm-gui.conf` and restored at the next start (see [Settings file](#settings-file)) |
+| GUI toolkit | n/a | **GTK** or **Qt**, chosen under *Toolkit* in the main menu. The choice takes effect at the next start, and only the chosen toolkit is loaded (see [GTK or Qt](#gtk-or-qt)) |
+| Theme | Follows the terminal | **Follow System**, **Light**, or **Dark** in the main menu. With GTK, *Follow System* uses the desktop's GTK theme and also honors the desktop-wide dark style preference (XDG portal `color-scheme`, as on GNOME 42+). *Light* and *Dark* use the theme's light or dark variant, switching to a sibling theme such as `Mint-Y-Dark-Orange` when the theme has no built-in dark stylesheet. Qt handles this differently (see [GTK or Qt](#gtk-or-qt)) |
+| Remembered settings | None | Toolkit, theme, resource columns, auto-refresh, journal line count, and window size / maximized state are saved to `lssm-gui.conf` and restored at the next start (see [Settings file](#settings-file)) |
 | Help | `h` cheat sheet | Keyboard Shortcuts window (`h`, F1) and an About dialog showing the paths in use |
 
 ## Requirements
 
 - Linux with systemd (`systemctl`, `journalctl`), plus `ps`
-- Python ≥ 3.9 with PyGObject and GTK 3
-- Optional but recommended: VTE 2.91, for interactive script runs. Without it, script output is still streamed, but scripts can't read input.
+- Python ≥ 3.9 with **either** PyGObject and GTK 3 **or** a Qt 6 binding (PyQt6 or PySide6). Only the toolkit you use needs to be installed.
+- GTK only, optional but recommended: VTE 2.91, for interactive script runs. Without it, script output is still streamed, but scripts can't read input. (The Qt frontend doesn't need it; see [GTK or Qt](#gtk-or-qt).)
 - polkit (and `pkexec`), for starting, stopping, enabling, and disabling services as a normal user
-- `sudo` and VTE, for running scripts as administrator (not needed when the app itself runs as root)
+- `sudo`, for running scripts as administrator (with GTK, VTE as well). Not needed when the app itself runs as root.
 
-On Debian/Ubuntu:
+On Debian/Ubuntu, for GTK:
 
 ```bash
 sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91
 ```
 
-On Fedora:
+for Qt:
+
+```bash
+sudo apt install python3-pyqt6
+```
+
+On Fedora, for GTK:
 
 ```bash
 sudo dnf install python3-gobject gtk3 vte291
+```
+
+for Qt:
+
+```bash
+sudo dnf install python3-pyqt6
 ```
 
 ## Running
@@ -61,6 +74,7 @@ These match `service_manager.sh`:
 | `--config PATH` | Pinned services file (default `~/.config/service_manager/services.conf`) |
 | `--log PATH` | Audit log (default `~/.local/share/service_manager/service_manager.log`) |
 | `--scripts PATH` | Scripts file. A directory means `DIR/scripts.conf` (default: `scripts.conf` next to the services config) |
+| `--toolkit gtk\|qt` | GUI toolkit for this run only, overriding the saved *Toolkit* setting (not in lssm-tui) |
 | `-h`, `--help` | Help, including the keyboard shortcuts |
 
 When the app runs under `sudo`, the files are resolved in the home directory of the invoking user (`$SUDO_USER`), as in the TUI.
@@ -70,6 +84,7 @@ When the app runs under `sudo`, the files are resolved in the home directory of 
 GUI settings are saved to `lssm-gui.conf`, in the same folder as the pinned services file: `~/.config/service_manager/lssm-gui.conf` by default, or next to the file given with `--config`. lssm-tui doesn't use this file. Each change is written right away; window size is saved when the window closes. *Clear Config & Logs* leaves it in place.
 
 ```ini
+toolkit=gtk             # gtk | qt (read at startup)
 theme=system            # system | light | dark
 show_resources=true     # CPU / Memory / PID columns
 auto_refresh=false      # refresh services every 5 s
@@ -80,6 +95,17 @@ window_maximized=false
 ```
 
 Missing or invalid values fall back to the defaults shown above.
+
+### GTK or Qt
+
+The app has two frontends with the same features, layout, and keyboard shortcuts: one built with GTK 3, one with Qt 6. Pick one under **Toolkit** in the main menu. The choice is saved as `toolkit=` in `lssm-gui.conf` and read once at startup, so it takes effect when you restart the app. Only the chosen toolkit is imported: a Qt session never loads GTK, and a GTK session never loads Qt. `--toolkit` overrides the setting for a single run.
+
+If the saved toolkit isn't installed, the app starts with the other one, prints a warning, and shows it in the status bar, so the menu stays reachable and you can switch back. An explicit `--toolkit` is never replaced: if that toolkit is missing, the app exits with an error.
+
+The Qt frontend uses PyQt6, or PySide6 if PyQt6 is missing. Set `QT_API=pyside6` to prefer PySide6. Differences between the two:
+
+- **Theme.** In Qt, *Light* and *Dark* use the Fusion style with a light or dark palette. *Follow System* uses the platform style, and switches to the dark palette when the desktop prefers a dark appearance (Qt 6.5+ color scheme, or the GTK desktop settings read with `gsettings`).
+- **Script runs.** Qt has no VTE. Scripts run on a pseudo-terminal shown as plain text: they can read input, and `sudo` can ask for the password, but colors and full-screen programs (such as `top` or `vim`) are not supported. Ctrl+C in the run window interrupts the script; use Ctrl+Shift+C and Ctrl+Shift+V to copy and paste.
 
 ### Desktop launcher (optional)
 
@@ -126,14 +152,22 @@ Single-letter shortcuts work whenever the text cursor is not in a text field.
 lssm-gui            launcher script
 lssm/
   config.py         CLI parsing and config/log path resolution
-  prefs.py          GUI settings file (lssm-gui.conf) and theme-variant lookup (no GTK)
+  toolkits.py       toolkit names, availability checks (imports no toolkit)
+  prefs.py          GUI settings file (lssm-gui.conf) and theme-variant lookup (no GUI)
   audit.py          audit log (same format as lssm-tui)
-  services.py       systemctl/ps queries, pinned services, actions (no GTK)
-  scripts.py        scripts.conf parsing and editing (no GTK)
-  ui/app.py         Gtk.Application: accelerators, CSS, shortcuts, about
-  ui/window.py      main window (services and scripts views)
-  ui/dialogs.py     confirm, log/status viewer, script editor, script runner
-  ui/theme.py       applies the light / dark / system theme to GTK
+  services.py       systemctl/ps queries, pinned services, actions (no GUI)
+  scripts.py        scripts.conf parsing and editing (no GUI)
+  uicommon.py       colours, shortcut table, log highlighting shared by both frontends
+  termtext.py       terminal output interpreter for the Qt script runner (no GUI)
+  gtk/app.py        Gtk.Application: accelerators, CSS, shortcuts, about
+  gtk/window.py     main window (services and scripts views)
+  gtk/dialogs.py    confirm, log/status viewer, script editor, script runner (VTE)
+  gtk/theme.py      applies the light / dark / system theme to GTK
+  qt/compat.py      picks PyQt6 or PySide6
+  qt/app.py         QApplication start-up
+  qt/window.py      main window (services and scripts views)
+  qt/dialogs.py     confirm, log/status viewer, script editor, pty script runner
+  qt/theme.py       applies the light / dark / system theme to Qt
 tests/test_core.py  unit tests for the non-GUI core
 ```
 
