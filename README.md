@@ -1,6 +1,6 @@
 # lssm-py
 
-A desktop app (Python, **GTK 3 or Qt 6**) for monitoring, managing, and inspecting `systemd` services, and for registering and running your own shell scripts. It is a graphical port of [`lssm-tui`](../lssm-tui) (`service_manager.sh`). It reads and writes the same config files and the same audit log format, so you can use both tools side by side.
+A desktop app (Python, **GTK 4 or Qt 6**) for monitoring, managing, and inspecting `systemd` services, and for registering and running your own shell scripts. It is a graphical port of [`lssm-tui`](../lssm-tui) (`service_manager.sh`). It reads and writes the same config files and the same audit log format, so you can use both tools side by side.
 
 ## Features
 
@@ -23,15 +23,15 @@ A desktop app (Python, **GTK 3 or Qt 6**) for monitoring, managing, and inspecti
 ## Requirements
 
 - Linux with systemd (`systemctl`, `journalctl`), plus `ps`
-- Python ≥ 3.9 with **either** PyGObject and GTK 3 **or** a Qt 6 binding (PyQt6 or PySide6). Only the toolkit you use needs to be installed.
-- GTK only, optional but recommended: VTE 2.91, for interactive script runs. Without it, script output is still streamed, but scripts can't read input. (The Qt frontend doesn't need it; see [GTK or Qt](#gtk-or-qt).)
+- Python ≥ 3.9 with **either** PyGObject and GTK 4 (4.0 or newer) **or** a Qt 6 binding (PyQt6 or PySide6). Only the toolkit you use needs to be installed.
+- GTK only, optional but recommended: VTE for GTK 4 (typelib `Vte-3.91`, VTE ≥ 0.70), for interactive script runs. Without it, script output is still streamed, but scripts can't read input. (The Qt frontend doesn't need it; see [GTK or Qt](#gtk-or-qt).)
 - polkit (and `pkexec`), for starting, stopping, enabling, and disabling services as a normal user
 - `sudo`, for running scripts as administrator (with GTK, VTE as well). Not needed when the app itself runs as root.
 
 On Debian/Ubuntu, for GTK:
 
 ```bash
-sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91
+sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-vte-3.91
 ```
 
 for Qt:
@@ -43,7 +43,7 @@ sudo apt install python3-pyqt6
 On Fedora, for GTK:
 
 ```bash
-sudo dnf install python3-gobject gtk3 vte291
+sudo dnf install python3-gobject gtk4 vte291-gtk4
 ```
 
 for Qt:
@@ -98,7 +98,7 @@ Missing or invalid values fall back to the defaults shown above.
 
 ### GTK or Qt
 
-The app has two frontends with the same features, layout, and keyboard shortcuts: one built with GTK 3, one with Qt 6. Pick one under **Toolkit** in the main menu. The choice is saved as `toolkit=` in `lssm-gui.conf` and read once at startup, so it takes effect when you restart the app. Only the chosen toolkit is imported: a Qt session never loads GTK, and a GTK session never loads Qt. `--toolkit` overrides the setting for a single run.
+The app has two frontends with the same features, layout, and keyboard shortcuts: one built with GTK 4, one with Qt 6. Pick one under **Toolkit** in the main menu. The choice is saved as `toolkit=` in `lssm-gui.conf` and read once at startup, so it takes effect when you restart the app. Only the chosen toolkit is imported: a Qt session never loads GTK, and a GTK session never loads Qt. `--toolkit` overrides the setting for a single run.
 
 If the saved toolkit isn't installed, the app starts with the other one, prints a warning, and shows it in the status bar, so the menu stays reachable and you can switch back. An explicit `--toolkit` is never replaced: if that toolkit is missing, the app exits with an error.
 

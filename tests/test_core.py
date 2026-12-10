@@ -376,7 +376,7 @@ class PrefsTests(TmpDirTest):
 
     def test_theme_files(self) -> None:
         dirs = prefs.theme_dirs(str(self.tmp / "data"), str(self.tmp / "home"), [str(self.tmp / "sys")])
-        css = self.tmp / "sys" / "themes" / "Foo" / "gtk-3.0"
+        css = self.tmp / "sys" / "themes" / "Foo" / "gtk-4.0"
         css.mkdir(parents=True)
         (css / "gtk.css").write_text("")
         self.assertTrue(prefs.theme_exists("Foo", dirs))

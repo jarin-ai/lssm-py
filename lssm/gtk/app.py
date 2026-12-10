@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import gi
 
-gi.require_version("Gtk", "3.0")
-gi.require_version("Gdk", "3.0")
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from xml.sax.saxutils import escape  # noqa: E402
+
 from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from .. import APP_ID, APP_NAME, __version__  # noqa: E402
@@ -26,7 +28,7 @@ CSS = (f"""
 .empty-title {{ font-size: 1.5em; font-weight: bold; }}
 .empty-state {{ margin: 24px; }}
 .running-indicator {{ color: #2ec27e; font-weight: bold; }}
-""").encode()
+""")
 
 ACCELS = {
     "app.quit": ["<Ctrl>q"],
@@ -40,15 +42,31 @@ ACCELS = {
 
 
 def build_shortcuts_window(parent: Gtk.Window) -> Gtk.ShortcutsWindow:
-    window = Gtk.ShortcutsWindow(transient_for=parent, modal=True)
-    section = Gtk.ShortcutsSection(visible=True, section_name="main", max_height=12)
+    """Built from UI XML: GTK before 4.14 has no API to add shortcuts from code."""
+    def prop(name: str, value: str) -> str:
+        return f'<property name="{name}">{escape(value)}</property>'
+
+    groups = []
     for title, items in SHORTCUTS:
-        group = Gtk.ShortcutsGroup(visible=True, title=title)
-        for accel, desc in items:
-            group.add(Gtk.ShortcutsShortcut(visible=True, accelerator=accel, title=desc))
-        section.add(group)
-    window.add(section)
+        shortcuts = "".join(
+            f'<child><object class="GtkShortcutsShortcut">{prop("accelerator", accel)}'
+            f'{prop("title", desc)}</object></child>' for accel, desc in items)
+        groups.append(f'<child><object class="GtkShortcutsGroup">{prop("title", title)}'
+                      f'{shortcuts}</object></child>')
+    ui = ('<interface><object class="GtkShortcutsWindow" id="shortcuts">'
+          f'{prop("modal", "1")}<child><object class="GtkShortcutsSection">'
+          f'{prop("section-name", "main")}{prop("max-height", "12")}{"".join(groups)}'
+          '</object></child></object></interface>')
+    window = Gtk.Builder.new_from_string(ui, -1).get_object("shortcuts")
+    window.set_transient_for(parent)
     return window
+
+
+def load_css(provider: Gtk.CssProvider, css: str) -> None:
+    if hasattr(provider, "load_from_string"):  # GTK >= 4.12
+        provider.load_from_string(css)
+    else:
+        provider.load_from_data(css, -1)
 
 
 class Application(Gtk.Application):
@@ -76,9 +94,9 @@ class Application(Gtk.Application):
         self.add_action(toolkit_action)
 
         provider = Gtk.CssProvider()
-        provider.load_from_data(CSS)
-        Gtk.StyleContext.add_provider_for_screen(
-            Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        load_css(provider, CSS)
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
         for name, callback in (("quit", self._on_quit), ("shortcuts", self._on_shortcuts),
                                ("about", self._on_about)):
@@ -94,11 +112,16 @@ class Application(Gtk.Application):
         self.window.present()
 
     def _on_quit(self, *_a) -> None:
-        if self.window is not None:
-            if not self.window.confirm_close():
-                return
-            self.window.destroy()
-        self.quit()
+        window = self.window
+        if window is None:
+            self.quit()
+            return
+
+        def quit_now() -> None:
+            window.destroy()
+            self.quit()
+
+        window.confirm_close(quit_now)
 
     def _on_theme_changed(self, action: Gio.SimpleAction, value: GLib.Variant) -> None:
         theme = value.get_string()
@@ -124,7 +147,7 @@ class Application(Gtk.Application):
             self.settings.update(toolkit=toolkit)
 
     def _on_shortcuts(self, *_a) -> None:
-        build_shortcuts_window(self.window).show_all()
+        build_shortcuts_window(self.window).present()
 
     def _on_about(self, *_a) -> None:
         paths = self.options.paths
@@ -141,5 +164,4 @@ class Application(Gtk.Application):
             ),
             license_type=Gtk.License.UNKNOWN,
         )
-        about.run()
-        about.destroy()
+        about.present()

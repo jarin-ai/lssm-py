@@ -1,8 +1,9 @@
-"""Apply the light / dark / system theme preference to GTK 3.
+"""Apply the light / dark / system theme preference to GTK 4.
 
-GTK 3 has no notion of a color scheme, only a theme name plus the
-``gtk-application-prefer-dark-theme`` hint, which only works for themes that
-ship a ``gtk-dark.css``.  So:
+Without libadwaita, GTK 4 has no notion of a color scheme, only a theme name
+plus the ``gtk-application-prefer-dark-theme`` hint, which only works for
+themes that ship a ``gtk-dark.css`` (the built-in Adwaita/Default theme does).
+So:
 
 * **dark**  - prefer-dark on the session theme; if the theme has no dark
   stylesheet, switch to a sibling theme (``Mint-Y-Orange`` -> ``Mint-Y-Dark-Orange``).
@@ -10,14 +11,14 @@ ship a ``gtk-dark.css``.  So:
   light sibling (``Adwaita-dark`` -> ``Adwaita``).
 * **system** - follow the session theme, and additionally honour the desktop's
   ``color-scheme`` setting from the XDG desktop portal (GNOME 42+, KDE, …),
-  which GTK 3 ignores on its own.
+  which GTK 4 ignores on its own.
 """
 
 from __future__ import annotations
 
 import gi
 
-gi.require_version("Gtk", "3.0")
+gi.require_version("Gtk", "4.0")
 from gi.repository import Gio, GLib, Gtk  # noqa: E402
 
 from ..prefs import (THEME_DARK, THEME_LIGHT, THEME_SYSTEM, dark_variant,  # noqa: E402

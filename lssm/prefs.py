@@ -131,20 +131,22 @@ class PrefsStore:
 # ----------------------------------------------------------------------
 # Theme names
 # ----------------------------------------------------------------------
-# Themes compiled into GTK 3 itself (no directory on disk).
-BUILTIN_THEMES = {"Adwaita", "HighContrast", "HighContrastInverse"}
+# Themes compiled into GTK 4 itself (no directory on disk).  "Default" is the
+# GTK >= 4.10 name of the built-in theme; a "-dark" suffix selects its dark variant.
+BUILTIN_THEMES = {"Adwaita", "Adwaita-dark", "Default", "Default-dark",
+                  "HighContrast", "HighContrastInverse"}
 _DARK_TOKENS = {"dark", "darker", "darkest"}
 
 
 def theme_dirs(user_data_dir: str, home_dir: str, system_data_dirs: Iterable[str]) -> list[Path]:
-    """Theme search path in GTK 3's order."""
+    """Theme search path in GTK 4's order."""
     dirs = [Path(user_data_dir) / "themes", Path(home_dir) / ".themes"]
     dirs += [Path(d) / "themes" for d in system_data_dirs]
     return dirs
 
 
 def _theme_file(name: str, filename: str, dirs: Iterable[Path]) -> bool:
-    return any((d / name / "gtk-3.0" / filename).is_file() for d in dirs)
+    return any((d / name / "gtk-4.0" / filename).is_file() for d in dirs)
 
 
 def theme_exists(name: str, dirs: Iterable[Path]) -> bool:
@@ -153,7 +155,7 @@ def theme_exists(name: str, dirs: Iterable[Path]) -> bool:
 
 def has_dark_variant(name: str, dirs: Iterable[Path]) -> bool:
     """True if the theme ships ``gtk-dark.css`` (used by *prefer-dark-theme*)."""
-    return name == "Adwaita" or _theme_file(name, "gtk-dark.css", dirs)
+    return name in ("Adwaita", "Default") or _theme_file(name, "gtk-dark.css", dirs)
 
 
 def is_dark_name(name: str) -> bool:

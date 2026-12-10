@@ -1,4 +1,4 @@
-"""GUI toolkit selection (GTK 3 or Qt 6), without importing either toolkit.
+"""GUI toolkit selection (GTK 4 or Qt 6), without importing either toolkit.
 
 The toolkit is chosen once at startup from the ``toolkit`` setting (or the
 ``--toolkit`` option); only that toolkit's package is imported, so a Qt run
@@ -20,7 +20,7 @@ LABELS = {TOOLKIT_GTK: "GTK", TOOLKIT_QT: "Qt"}
 QT_BINDINGS = ("PyQt6", "PySide6")
 
 INSTALL_HINTS = {
-    TOOLKIT_GTK: "sudo apt install python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91",
+    TOOLKIT_GTK: "sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-vte-3.91",
     TOOLKIT_QT: "sudo apt install python3-pyqt6",
 }
 

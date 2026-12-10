@@ -1,4 +1,8 @@
-"""Dialogs: confirmation, text viewers (journal / status), script editor and runner."""
+"""Dialogs: confirmation, text viewers (journal / status), script editor and runner.
+
+GTK 4 has no blocking ``dialog.run()``: dialogs report their result through
+callbacks once the user answers.
+"""
 
 from __future__ import annotations
 
@@ -11,11 +15,12 @@ from typing import Callable
 
 import gi
 
-gi.require_version("Gtk", "3.0")
-from gi.repository import GLib, Gtk, Pango  # noqa: E402
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 try:  # VTE gives scripts a real, interactive terminal.
-    gi.require_version("Vte", "2.91")
+    gi.require_version("Vte", "3.91")  # the GTK 4 build of VTE
     from gi.repository import Vte  # noqa: E402
     HAVE_VTE = True
 except (ValueError, ImportError):
@@ -40,39 +45,68 @@ def run_in_thread(work: Callable[[], object], done: Callable[[object, BaseExcept
 
 
 def confirm(parent: Gtk.Window, title: str, body: str, accept_label: str,
-            destructive: bool = True) -> bool:
+            on_accept: Callable[[], None], on_cancel: Callable[[], None] | None = None,
+            destructive: bool = True) -> Gtk.Window:
+    """Ask a yes/no question; calls ``on_accept`` or ``on_cancel`` once answered."""
     dialog = Gtk.MessageDialog(
         transient_for=parent, modal=True, message_type=Gtk.MessageType.QUESTION,
         buttons=Gtk.ButtonsType.NONE, text=title,
+        secondary_text=body, secondary_use_markup=True,
     )
-    dialog.format_secondary_markup(body)
     dialog.add_button("_Cancel", Gtk.ResponseType.CANCEL)
     accept = dialog.add_button(accept_label, Gtk.ResponseType.ACCEPT)
-    accept.get_style_context().add_class(
-        "destructive-action" if destructive else "suggested-action")
+    accept.add_css_class("destructive-action" if destructive else "suggested-action")
     dialog.set_default_response(Gtk.ResponseType.CANCEL)
-    response = dialog.run()
-    dialog.destroy()
-    return response == Gtk.ResponseType.ACCEPT
+    answered = False
+
+    def on_response(_dialog: Gtk.Dialog, response: int) -> None:
+        nonlocal answered
+        if answered:
+            return
+        answered = True
+        dialog.destroy()
+        callback = on_accept if response == Gtk.ResponseType.ACCEPT else on_cancel
+        if callback is not None:
+            callback()
+
+    dialog.connect("response", on_response)
+    dialog.present()
+    return dialog
 
 
-def show_error(parent: Gtk.Window, title: str, body: str) -> None:
-    dialog = Gtk.MessageDialog(
-        transient_for=parent, modal=True, message_type=Gtk.MessageType.ERROR,
-        buttons=Gtk.ButtonsType.CLOSE, text=title,
-    )
-    dialog.format_secondary_text(body)
-    dialog.run()
-    dialog.destroy()
+class _Titles(Gtk.Box):
+    """Header bar title with a subtitle (GTK 4's HeaderBar has no subtitle)."""
+
+    def __init__(self, title: str, subtitle: str = "") -> None:
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+        self.title = Gtk.Label(label=title, ellipsize=Pango.EllipsizeMode.END, single_line_mode=True)
+        self.title.add_css_class("title")
+        self.subtitle = Gtk.Label(label=subtitle, ellipsize=Pango.EllipsizeMode.MIDDLE,
+                                  single_line_mode=True, visible=bool(subtitle))
+        self.subtitle.add_css_class("subtitle")
+        self.subtitle.add_css_class("dim-label")
+        self.append(self.title)
+        self.append(self.subtitle)
+
+    def set_subtitle(self, text: str) -> None:
+        self.subtitle.set_text(text)
+        self.subtitle.set_visible(bool(text))
 
 
-def _header_dialog(parent: Gtk.Window, title: str, subtitle: str = "") -> tuple[Gtk.Dialog, Gtk.HeaderBar]:
-    dialog = Gtk.Dialog(transient_for=parent, use_header_bar=True, modal=False)
-    header = dialog.get_header_bar()
-    header.set_title(title)
-    if subtitle:
-        header.set_subtitle(subtitle)
-    return dialog, header
+def _header_window(parent: Gtk.Window, title: str, subtitle: str,
+                   width: int, height: int) -> tuple[Gtk.Window, Gtk.HeaderBar, _Titles]:
+    window = Gtk.Window(transient_for=parent, modal=False, destroy_with_parent=True,
+                        title=title, default_width=width, default_height=height)
+    header = Gtk.HeaderBar()
+    titles = _Titles(title, subtitle)
+    header.set_title_widget(titles)
+    window.set_titlebar(header)
+    return window, header, titles
+
+
+def _iter_at_line(buffer: Gtk.TextBuffer, line: int) -> Gtk.TextIter:
+    result = buffer.get_iter_at_line(line)  # GTK 4: (valid, iter)
+    return result[1] if isinstance(result, tuple) else result
 
 
 # ---------------------------------------------------------------------------
@@ -92,14 +126,15 @@ class TextViewerDialog:
         self._follow_id = 0
         self._loading = False
         self._reload_pending = False
+        self._closed = False
 
-        self.dialog, header = _header_dialog(parent, title, subtitle)
-        self.dialog.set_default_size(960, 620)
+        self.dialog, header, _ = _header_window(parent, title, subtitle, 960, 620)
         self.dialog.connect("destroy", self._on_destroy)
-        self.dialog.connect("key-press-event", self._on_key)
+        keys = Gtk.EventControllerKey()
+        keys.connect("key-pressed", self._on_key)
+        self.dialog.add_controller(keys)
 
-        reload_btn = Gtk.Button.new_from_icon_name("view-refresh-symbolic", Gtk.IconSize.BUTTON)
-        reload_btn.set_tooltip_text("Reload (F5)")
+        reload_btn = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Reload (F5)")
         reload_btn.connect("clicked", lambda *_: self.reload())
         header.pack_start(reload_btn)
 
@@ -119,8 +154,8 @@ class TextViewerDialog:
             self.lines_spin.set_tooltip_text("Number of journal lines to show")
             self.lines_spin.connect("value-changed", self._on_lines_changed)
             box = Gtk.Box(spacing=6)
-            box.pack_start(Gtk.Label(label="Lines"), False, False, 0)
-            box.pack_start(self.lines_spin, False, False, 0)
+            box.append(Gtk.Label(label="Lines"))
+            box.append(self.lines_spin)
             header.pack_end(box)
 
         self.buffer = Gtk.TextBuffer()
@@ -134,13 +169,8 @@ class TextViewerDialog:
         view.set_top_margin(8)
         view.set_bottom_margin(8)
         self.view = view
-        scrolled = Gtk.ScrolledWindow(hexpand=True, vexpand=True)
-        scrolled.add(view)
-
-        area = self.dialog.get_content_area()
-        area.set_border_width(0)
-        area.pack_start(scrolled, True, True, 0)
-        self.dialog.show_all()
+        self.dialog.set_child(Gtk.ScrolledWindow(hexpand=True, vexpand=True, child=view))
+        self.dialog.present()
         self.reload()
 
     def _on_lines_changed(self, *_a) -> None:
@@ -163,7 +193,7 @@ class TextViewerDialog:
 
     def _on_loaded(self, text: object, error: BaseException | None) -> None:
         self._loading = False
-        if self.dialog.get_window() is None:  # dialog closed meanwhile
+        if self._closed:  # dialog closed meanwhile
             return
         self.spinner.stop()
         text = str(error) if error else (text or "(no output)")
@@ -175,12 +205,13 @@ class TextViewerDialog:
             self.reload()
 
     def _scroll_end(self) -> bool:
-        self.view.scroll_to_iter(self.buffer.get_end_iter(), 0.0, False, 0.0, 1.0)
+        if not self._closed:
+            self.view.scroll_to_iter(self.buffer.get_end_iter(), 0.0, False, 0.0, 1.0)
         return False
 
     def _highlight(self) -> None:
         for i in range(self.buffer.get_line_count()):
-            start = self.buffer.get_iter_at_line(i)
+            start = _iter_at_line(self.buffer, i)
             end = start.copy()
             if not end.ends_line():
                 end.forward_to_line_end()
@@ -200,17 +231,17 @@ class TextViewerDialog:
         self.reload()
         return True
 
-    def _on_key(self, _w: Gtk.Widget, event) -> bool:
-        from gi.repository import Gdk
-        if event.keyval == Gdk.KEY_F5:
+    def _on_key(self, _ctrl, keyval: int, _keycode: int, _state) -> bool:
+        if keyval == Gdk.KEY_F5:
             self.reload()
             return True
-        if event.keyval == Gdk.KEY_Escape:
-            self.dialog.destroy()
+        if keyval == Gdk.KEY_Escape:
+            self.dialog.close()
             return True
         return False
 
     def _on_destroy(self, *_a) -> None:
+        self._closed = True
         if self._follow_id:
             GLib.source_remove(self._follow_id)
             self._follow_id = 0
@@ -221,51 +252,55 @@ class TextViewerDialog:
 # ---------------------------------------------------------------------------
 
 class ScriptEditDialog:
-    """Ask for a script name and a path. ``run()`` returns ``(name, path)`` or ``None``."""
+    """Ask for a script name and a path; ``on_done`` gets ``(name, path)`` or ``None``."""
 
     def __init__(self, parent: Gtk.Window, store: ScriptStore, home: Path,
-                 script: Script | None = None) -> None:
+                 script: Script | None, on_done: Callable[[tuple[str, str] | None], None]) -> None:
         self.store = store
         self.home = home
         self.original = script
+        self.on_done = on_done
+        self._chooser: Gtk.FileChooserNative | None = None
+        self._answered = False
         editing = script is not None
 
         self.dialog = Gtk.Dialog(transient_for=parent, modal=True, use_header_bar=True,
                                  title="Edit Script" if editing else "Add Script")
         self.dialog.add_button("_Cancel", Gtk.ResponseType.CANCEL)
         self.ok_btn = self.dialog.add_button("_Save" if editing else "_Add", Gtk.ResponseType.OK)
-        self.ok_btn.get_style_context().add_class("suggested-action")
+        self.ok_btn.add_css_class("suggested-action")
         self.dialog.set_default_response(Gtk.ResponseType.OK)
         self.dialog.set_default_size(560, -1)
 
-        grid = Gtk.Grid(row_spacing=10, column_spacing=12, margin=18)
+        grid = Gtk.Grid(row_spacing=10, column_spacing=12, margin_top=18, margin_bottom=18,
+                        margin_start=18, margin_end=18)
 
         intro = Gtk.Label(xalign=0, wrap=True)
         intro.set_markup("Register a shell script to run with <tt>bash</tt>.\n"
                          f"<small>Config file: <tt>{GLib.markup_escape_text(str(store.config_file))}</tt></small>")
-        intro.get_style_context().add_class("dim-label")
+        intro.add_css_class("dim-label")
         grid.attach(intro, 0, 0, 3, 1)
 
-        grid.attach(Gtk.Label(label="_Name", use_underline=True, xalign=1), 0, 1, 1, 1)
         self.name_entry = Gtk.Entry(hexpand=True, activates_default=True,
                                     placeholder_text="e.g. backup")
+        grid.attach(Gtk.Label(label="_Name", use_underline=True, xalign=1,
+                              mnemonic_widget=self.name_entry), 0, 1, 1, 1)
         grid.attach(self.name_entry, 1, 1, 2, 1)
-        grid.get_child_at(0, 1).set_mnemonic_widget(self.name_entry)
 
-        grid.attach(Gtk.Label(label="_Path", use_underline=True, xalign=1), 0, 2, 1, 1)
         self.path_entry = Gtk.Entry(hexpand=True, activates_default=True,
                                     placeholder_text="~/scripts/backup.sh")
+        grid.attach(Gtk.Label(label="_Path", use_underline=True, xalign=1,
+                              mnemonic_widget=self.path_entry), 0, 2, 1, 1)
         grid.attach(self.path_entry, 1, 2, 1, 1)
-        grid.get_child_at(0, 2).set_mnemonic_widget(self.path_entry)
         browse = Gtk.Button(label="_Browse…", use_underline=True)
         browse.connect("clicked", self._on_browse)
         grid.attach(browse, 2, 2, 1, 1)
 
         self.hint = Gtk.Label(xalign=0, wrap=True)
-        self.hint.get_style_context().add_class("dim-label")
+        self.hint.add_css_class("dim-label")
         grid.attach(self.hint, 1, 3, 2, 1)
 
-        self.dialog.get_content_area().add(grid)
+        self.dialog.get_content_area().append(grid)
 
         if script:
             self.name_entry.set_text(script.name)
@@ -273,7 +308,8 @@ class ScriptEditDialog:
         self.name_entry.connect("changed", self._validate)
         self.path_entry.connect("changed", self._validate)
         self._validate()
-        self.dialog.show_all()
+        self.dialog.connect("response", self._on_response)
+        self.dialog.present()
 
     def _values(self) -> tuple[str, str]:
         name = self.name_entry.get_text().strip()
@@ -300,8 +336,10 @@ class ScriptEditDialog:
         self.hint.set_visible(bool(notes))
 
     def _on_browse(self, _btn: Gtk.Button) -> None:
+        if self._chooser is not None:
+            return
         chooser = Gtk.FileChooserNative(title="Select Script", transient_for=self.dialog,
-                                        action=Gtk.FileChooserAction.OPEN)
+                                        modal=True, action=Gtk.FileChooserAction.OPEN)
         sh_filter = Gtk.FileFilter()
         sh_filter.set_name("Shell scripts")
         sh_filter.add_pattern("*.sh")
@@ -313,23 +351,35 @@ class ScriptEditDialog:
         chooser.add_filter(all_filter)
         current = self._values()[1]
         if current and os.path.isdir(os.path.dirname(current)):
-            chooser.set_current_folder(os.path.dirname(current))
-        if chooser.run() == Gtk.ResponseType.ACCEPT:
-            filename = chooser.get_filename()
-            if filename:
-                self.path_entry.set_text(filename)
-                if not self.name_entry.get_text().strip():
-                    self.name_entry.set_text(Path(filename).stem)
-        chooser.destroy()
+            try:
+                chooser.set_current_folder(Gio.File.new_for_path(os.path.dirname(current)))
+            except GLib.Error:
+                pass
+        chooser.connect("response", self._on_browse_response)
+        self._chooser = chooser  # keep a reference while it is shown
+        chooser.show()
 
-    def run(self) -> tuple[str, str] | None:
+    def _on_browse_response(self, chooser: Gtk.FileChooserNative, response: int) -> None:
+        self._chooser = None
+        file = chooser.get_file() if response == Gtk.ResponseType.ACCEPT else None
+        filename = file.get_path() if file is not None else None
+        chooser.destroy()
+        if filename:
+            self.path_entry.set_text(filename)
+            if not self.name_entry.get_text().strip():
+                self.name_entry.set_text(Path(filename).stem)
+
+    def _on_response(self, dialog: Gtk.Dialog, response: int) -> None:
+        if self._answered:
+            return
+        self._answered = True
         result = None
-        if self.dialog.run() == Gtk.ResponseType.OK:
+        if response == Gtk.ResponseType.OK:
             name, path = self._values()
             if name and path and invalid_name_reason(name) is None:
                 result = (name, path)
-        self.dialog.destroy()
-        return result
+        dialog.destroy()
+        self.on_done(result)
 
 
 # ---------------------------------------------------------------------------
@@ -364,14 +414,16 @@ class ScriptRunDialog:
         self.running = False
         self._stop_requested = False
         self._proc: subprocess.Popen | None = None
+        self._closed = False
+        self._confirming_close = False
 
-        self.dialog, header = _header_dialog(parent, self._title("Running"), script.path)
-        self.header = header
-        self.dialog.set_default_size(900, 560)
-        self.dialog.connect("delete-event", self._on_delete)
+        self.dialog, header, self.titles = _header_window(
+            parent, self._title("Running"), script.path, 900, 560)
+        self.dialog.connect("close-request", self._on_close_request)
+        self.dialog.connect("destroy", self._on_destroy)
 
         self.stop_btn = Gtk.Button(label="_Stop", use_underline=True)
-        self.stop_btn.get_style_context().add_class("destructive-action")
+        self.stop_btn.add_css_class("destructive-action")
         self.stop_btn.connect("clicked", lambda *_: self.stop())
         header.pack_end(self.stop_btn)
 
@@ -380,29 +432,27 @@ class ScriptRunDialog:
         header.pack_start(self.again_btn)
 
         # A static indicator: an animated Gtk.Spinner starves VTE's pty processing.
-        self.running_lbl = Gtk.Label(label="● running")
-        self.running_lbl.get_style_context().add_class("running-indicator")
-        self.running_lbl.set_no_show_all(True)
+        self.running_lbl = Gtk.Label(label="● running", visible=False)
+        self.running_lbl.add_css_class("running-indicator")
         header.pack_start(self.running_lbl)
 
-        self.result_bar = Gtk.InfoBar(show_close_button=False)
-        self.result_label = Gtk.Label(xalign=0)
-        self.result_bar.get_content_area().add(self.result_label)
-        self.result_bar.set_no_show_all(True)
+        self.result_bar = Gtk.InfoBar(show_close_button=False, visible=False)
+        self.result_label = Gtk.Label(xalign=0, wrap=True, margin_top=6, margin_bottom=6,
+                                      margin_start=12, margin_end=12)
+        self.result_bar.add_child(self.result_label)
 
-        area = self.dialog.get_content_area()
-        area.set_border_width(0)
-        area.pack_start(self.result_bar, False, False, 0)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        content.append(self.result_bar)
 
         if HAVE_VTE:
-            self.terminal = Vte.Terminal()
+            self.terminal = Vte.Terminal(hexpand=True, vexpand=True)
             self.terminal.set_scrollback_lines(10000)
             self.terminal.connect("child-exited", self._on_child_exited)
-            box = Gtk.Box()
-            box.pack_start(self.terminal, True, True, 0)
-            box.pack_start(Gtk.Scrollbar(orientation=Gtk.Orientation.VERTICAL,
-                                         adjustment=self.terminal.get_vadjustment()), False, False, 0)
-            area.pack_start(box, True, True, 0)
+            box = Gtk.Box(vexpand=True)
+            box.append(self.terminal)
+            box.append(Gtk.Scrollbar(orientation=Gtk.Orientation.VERTICAL,
+                                     adjustment=self.terminal.get_vadjustment()))
+            content.append(box)
         else:
             self.terminal = None
             self.buffer = Gtk.TextBuffer()
@@ -410,11 +460,10 @@ class ScriptRunDialog:
                                 cursor_visible=False)
             view.set_left_margin(8)
             self.text_view = view
-            scrolled = Gtk.ScrolledWindow(hexpand=True, vexpand=True)
-            scrolled.add(view)
-            area.pack_start(scrolled, True, True, 0)
+            content.append(Gtk.ScrolledWindow(hexpand=True, vexpand=True, child=view))
 
-        self.dialog.show_all()
+        self.dialog.set_child(content)
+        self.dialog.present()
         self.start()
 
     # -- lifecycle --------------------------------------------------------
@@ -428,13 +477,23 @@ class ScriptRunDialog:
         self.running_lbl.set_text("● running as root" if self.as_admin else "● running")
         self.running_lbl.set_visible(running)
         if running:
-            self.result_bar.hide()
+            self.result_bar.set_visible(False)
+
+    def _set_title(self, state: str) -> None:
+        title = self._title(state)
+        self.titles.title.set_text(title)
+        self.dialog.set_title(title)
+
+    def set_script(self, script: Script, as_admin: bool) -> None:
+        """Point a finished window at a (possibly moved) script before running it again."""
+        self.script = script
+        self.as_admin = as_admin
+        self.titles.set_subtitle(script.path)
 
     def _show_result(self, text: str, kind: Gtk.MessageType) -> None:
         self.result_label.set_text(text)
         self.result_bar.set_message_type(kind)
-        self.result_label.show()
-        self.result_bar.show()
+        self.result_bar.set_visible(True)
 
     def start(self) -> None:
         if self.running:
@@ -459,10 +518,10 @@ class ScriptRunDialog:
             return
         if self.terminal is None and os.path.basename(argv[0]) == "sudo":
             # sudo needs a terminal to ask for the password.
-            self._fail_before_start("running as administrator needs VTE (gir1.2-vte-2.91)")
+            self._fail_before_start("running as administrator needs VTE (gir1.2-vte-3.91)")
             return
         self._set_running(True)
-        self.header.set_title(self._title("Running"))
+        self._set_title("Running")
         if self.terminal is not None:
             self.terminal.reset(True, True)
             self.terminal.spawn_async(
@@ -483,7 +542,7 @@ class ScriptRunDialog:
 
     def _fail_before_start(self, note: str) -> None:
         self._set_running(False)
-        self.header.set_title(self._title("Not started"))
+        self._set_title("Not started")
         self._show_result(f"Error: {note}", Gtk.MessageType.ERROR)
         self.on_finished(self.script, None, note, self.as_admin)
 
@@ -507,7 +566,7 @@ class ScriptRunDialog:
         GLib.idle_add(self._finish, exit_code_from_returncode(code))
 
     def _append(self, text: str) -> bool:
-        if self.dialog.get_window() is None:  # window already closed
+        if self._closed:  # window already closed
             return False
         self.buffer.insert(self.buffer.get_end_iter(), text)
         self.text_view.scroll_to_iter(self.buffer.get_end_iter(), 0.0, False, 0.0, 1.0)
@@ -521,7 +580,7 @@ class ScriptRunDialog:
         self.pid = None
         self._proc = None
         self._set_running(False)
-        self.header.set_title(self._title("Finished"))
+        self._set_title("Finished")
         if note == TERMINATED_NOTE:
             self._show_result("Script was terminated.", Gtk.MessageType.WARNING)
         elif note:
@@ -552,10 +611,7 @@ class ScriptRunDialog:
         # sudo runs as root, so a normal user may not signal it (EPERM).  Type
         # Ctrl+C into the terminal instead: sudo relays SIGINT to the script,
         # and it also cancels a pending password prompt.
-        try:
-            self.terminal.feed_child(b"\x03")
-        except TypeError:  # VTE < 0.52 takes (text, length)
-            self.terminal.feed_child("\x03", 1)
+        self.terminal.feed_child(b"\x03")
 
     def stop(self) -> None:
         if not self.running:
@@ -572,10 +628,25 @@ class ScriptRunDialog:
         # Report now; the child-exited signal may not arrive after destroy.
         self._finish(None, TERMINATED_NOTE)
 
-    def _on_delete(self, *_a) -> bool:
-        if self.running:
-            if not confirm(self.dialog, "Script is still running",
-                           "Closing this window terminates the script.", "_Stop and Close"):
-                return True
-            self.terminate()
-        return False
+    def _on_close_request(self, *_a) -> bool:
+        """Closing a running script's window asks first (``True`` keeps it open)."""
+        if not self.running:
+            return False
+        if not self._confirming_close:
+            self._confirming_close = True
+
+            def stop_and_close() -> None:
+                self._confirming_close = False
+                self.terminate()
+                self.dialog.destroy()
+
+            def keep_open() -> None:
+                self._confirming_close = False
+
+            confirm(self.dialog, "Script is still running",
+                    "Closing this window terminates the script.", "_Stop and Close",
+                    stop_and_close, keep_open)
+        return True
+
+    def _on_destroy(self, *_a) -> None:
+        self._closed = True

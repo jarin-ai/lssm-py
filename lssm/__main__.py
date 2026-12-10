@@ -1,6 +1,6 @@
 """Entry point: ``python3 -m lssm [OPTIONS]``.
 
-The GUI toolkit (GTK 3 or Qt 6) comes from the ``toolkit`` setting in
+The GUI toolkit (GTK 4 or Qt 6) comes from the ``toolkit`` setting in
 ``lssm-gui.conf`` or the ``--toolkit`` option.  Only the chosen toolkit is
 imported.  If the saved choice is not installed, the other toolkit is used so
 the app (and its settings menu) stays reachable; an explicit ``--toolkit`` is
@@ -13,20 +13,20 @@ import sys
 
 
 def _load_gtk() -> str | None:
-    """Import GTK 3; returns an error message if it is not available."""
+    """Import GTK 4; returns an error message if it is not available."""
     try:
         import gi
-        gi.require_version("Gtk", "3.0")
+        gi.require_version("Gtk", "4.0")
         from gi.repository import Gtk  # noqa: F401
     except (ImportError, ValueError) as exc:
-        return f"GTK 3 for Python is not available ({exc})"
+        return f"GTK 4 for Python is not available ({exc})"
     return None
 
 
 def _run_gtk(options, notice: str | None) -> int:
     from gi.repository import Gtk
 
-    if not Gtk.init_check(sys.argv[:1])[0]:
+    if not Gtk.init_check():
         print("Error: cannot open display (no graphical session).", file=sys.stderr)
         return 1
 
