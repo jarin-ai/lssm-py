@@ -130,7 +130,8 @@ class MainWindow(Gtk.ApplicationWindow):
         self._pinned_count = 0
         self._close_confirmed = False
         self._confirming_close = False
-        self._cells: dict[Gtk.ColumnView, dict[Gtk.ListItem, CellUpdate]] = {}  # bound cells per list
+        # Bound cells per list, each with the function that re-fills it.
+        self._cells: dict[Gtk.ColumnView, dict[Gtk.ListItem, Callable[[Gtk.ListItem], None]]] = {}
 
         prefs = settings.prefs
         # GTK 4 keeps the default size at the last non-maximized size.
@@ -305,20 +306,23 @@ class MainWindow(Gtk.ApplicationWindow):
         self.svc_sel.connect("selection-changed", self._on_service_selection_changed)
         view = self._new_column_view(self.svc_sel)
         view.connect("activate", self._on_service_activated)
-        self._last_selected = Gtk.INVALID_LIST_POSITION
-        self._populating = False
         self.svc_view = view
 
         col = self._add_column
+
+        def metric(title: str, min_width: int, update: CellUpdate) -> Gtk.ColumnViewColumn:
+            """A right-aligned numeric column (header included)."""
+            return col(view, title, self._text_cell(min_width=min_width, xalign=1.0), update, align_end=True)
+
         col(view, "", lambda: Gtk.Image(icon_name="view-pin-symbolic"), self._cell_pin,
             fixed_width=28, resizable=False)
         col(view, "Service", self._text_cell(min_width=200), self._cell_name, fixed_width=240)
         col(view, "State", self._text_cell(min_width=110), self._cell_active)
         col(view, "Startup", self._text_cell(min_width=90), self._cell_unit)
         self.res_columns = [
-            col(view, "CPU", self._text_cell(min_width=60, xalign=1.0), self._cell_cpu, align_end=True),
-            col(view, "Memory", self._text_cell(min_width=80, xalign=1.0), self._cell_mem, align_end=True),
-            col(view, "PID", self._text_cell(min_width=60, xalign=1.0), self._cell_pid, align_end=True),
+            metric("CPU", 60, self._cell_cpu),
+            metric("Memory", 80, self._cell_mem),
+            metric("PID", 60, self._cell_pid),
         ]
         col(view, "Description", self._text_cell(min_width=200), self._cell_desc, expand=True)
 
@@ -478,19 +482,26 @@ class MainWindow(Gtk.ApplicationWindow):
                     align_end: bool = False) -> Gtk.ColumnViewColumn:
         """Append a column whose cells are built by ``setup`` and filled by ``update``.
 
-        Bound cells are remembered so that _refresh_cells() can re-run ``update``
-        when the data behind them (service state, selection, …) changes.
+        A cell is re-filled when its row is (un)selected, and bound cells are
+        remembered so that _refresh_cells() can re-fill them when the data
+        behind them (service state, …) changes.
         ``align_end`` right-aligns the header title (for right-aligned values).
         """
         cells = self._cells[view]
-        selection = view.get_model()
-        factory = Gtk.SignalListItemFactory()
-        factory.connect("setup", lambda _f, item: item.set_child(setup()))
+
+        def fill(item: Gtk.ListItem) -> None:
+            update(item.get_child(), item.get_item(), item.get_selected())
+
+        def setup_cell(_f, item: Gtk.ListItem) -> None:
+            item.set_child(setup())
+            item.connect("notify::selected", lambda it, _p: it.get_item() is not None and fill(it))
 
         def bind(_f, item: Gtk.ListItem) -> None:
-            cells[item] = update
-            update(item.get_child(), item.get_item(), item.get_position() == selection.get_selected())
+            cells[item] = fill
+            fill(item)
 
+        factory = Gtk.SignalListItemFactory()
+        factory.connect("setup", setup_cell)
         factory.connect("bind", bind)
         factory.connect("unbind", lambda _f, item: cells.pop(item, None))
         column = Gtk.ColumnViewColumn(title=title, factory=factory, expand=expand, resizable=resizable)
@@ -531,9 +542,8 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _refresh_cells(self, view: Gtk.ColumnView) -> None:
         """Re-fill the visible cells of ``view`` from the current data."""
-        selected = view.get_model().get_selected()
-        for item, update in list(self._cells[view].items()):
-            update(item.get_child(), item.get_item(), item.get_position() == selected)
+        for item, fill in list(self._cells[view].items()):
+            fill(item)
 
     def _select_row(self, view: Gtk.ColumnView, position: int) -> None:
         """Select ``position``, scroll it into view and move the keyboard cursor there."""
@@ -555,52 +565,45 @@ class MainWindow(Gtk.ApplicationWindow):
             if row is not None:
                 row.grab_focus()
 
-    def _row_widget(self, view: Gtk.ColumnView, position: int) -> Gtk.Widget | None:
-        """The row widget showing ``position``, if that row is currently bound."""
+    def _rows(self, view: Gtk.ColumnView) -> dict[Gtk.Widget, int]:
+        """The row widgets of ``view`` that show bound items, with their positions."""
+        rows: dict[Gtk.Widget, int] = {}
         for item in self._cells[view]:
-            if item.get_position() != position:
-                continue
             widget = item.get_child()
             while widget is not None and widget is not view:
-                if isinstance(widget.get_parent(), Gtk.ListView):
-                    return widget
-                widget = widget.get_parent()
-        return None
+                parent = widget.get_parent()
+                if isinstance(parent, Gtk.ListView):  # the list inside the column view
+                    rows[widget] = item.get_position()
+                    break
+                widget = parent
+        return rows
 
-    def _is_divider(self, view: Gtk.ColumnView, position: int) -> bool:
-        if view is not self.svc_view or not 0 <= position < self.svc_store.get_n_items():
-            return False
-        return self.svc_store.get_item(position).separator
+    def _row_widget(self, view: Gtk.ColumnView, position: int) -> Gtk.Widget | None:
+        """The row widget showing ``position``, if that row is currently bound."""
+        return next((row for row, pos in self._rows(view).items() if pos == position), None)
+
+    @staticmethod
+    def _is_divider(view: Gtk.ColumnView, position: int) -> bool:
+        row = view.get_model().get_item(position) if position >= 0 else None
+        return row is not None and row.separator
 
     def _row_at(self, view: Gtk.ColumnView, x: float, y: float) -> int | None:
         """Position of the row at (x, y) in ``view``'s coordinates, if any."""
-        owners: dict[Gtk.Widget, int] = {}
-        for item in self._cells[view]:
-            # The cell content, its cell widget (padding included) and its row widget.
-            widget = item.get_child()
-            for _ in range(3):
-                if widget is None or widget is view:
-                    break
-                owners[widget] = item.get_position()
-                widget = widget.get_parent()
+        rows = self._rows(view)
         widget = view.pick(x, y, Gtk.PickFlags.DEFAULT)
         while widget is not None and widget is not view:
-            if widget in owners:
-                return owners[widget]
+            if widget in rows:
+                return rows[widget]
             widget = widget.get_parent()
         return None
 
     def _row_bounds(self, view: Gtk.ColumnView, position: int):
-        """Bounds of a cell of the row at ``position`` in ``view``'s coordinates, if it is shown."""
-        for item in self._cells[view]:
-            if item.get_position() != position:
-                continue
-            content = item.get_child()
-            cell = content.get_parent() or content
-            if cell.get_mapped():
-                ok, rect = cell.compute_bounds(view)
-                if ok:
-                    return rect
+        """Bounds of the row at ``position`` in ``view``'s coordinates, if it is shown."""
+        row = self._row_widget(view, position)
+        if row is not None and row.get_mapped():
+            ok, rect = row.compute_bounds(view)
+            if ok:
+                return rect
         return None
 
     # -- cell contents ---------------------------------------------------------
@@ -787,9 +790,7 @@ class MainWindow(Gtk.ApplicationWindow):
             if pinned and system:
                 rows.append(ListRow("", separator=True))
             rows += [ListRow(name) for name in system]
-            self._populating = True
             self.svc_store.splice(0, self.svc_store.get_n_items(), rows)
-            self._populating = False
             self._select_service(selected or (visible[0] if visible else None))
         else:
             self._refresh_cells(self.svc_view)
@@ -803,41 +804,29 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _select_service(self, name: str | None) -> None:
         """Select ``name``, or the first service when it is not listed."""
-        first = None
-        for position in range(self.svc_store.get_n_items()):
-            row = self.svc_store.get_item(position)
-            if row.separator:
-                continue
-            if row.name == name:
-                self._select_row(self.svc_view, position)
-                return
-            if first is None:
-                first = position
-        if first is not None:
-            self._select_row(self.svc_view, first)
+        if self.svc_store.get_n_items():  # the first row is never the divider
+            position = next((i for i, row in enumerate(self.svc_store)
+                             if row.name == name and not row.separator), 0)
+            self._select_row(self.svc_view, position)
 
-    def _on_service_selection_changed(self, selection: Gtk.SingleSelection, *_a) -> None:
-        if self._populating:
-            return
-        position = selection.get_selected()
-        if self._is_divider(self.svc_view, position):
+    def _on_service_selection_changed(self, selection: Gtk.SingleSelection,
+                                      position: int, n_items: int) -> None:
+        selected = selection.get_selected()
+        if self._is_divider(self.svc_view, selected):
             # However the selection got here (arrows, Page Up/Down, Home/End, a
-            # click), step over the divider in the direction of travel. Deferred:
-            # the list is still moving its cursor; high priority: before the redraw.
-            previous = self._last_selected
-            step = -1 if position < previous < self.svc_store.get_n_items() else 1
-            GLib.idle_add(self._skip_divider, position, step, priority=GLib.PRIORITY_HIGH_IDLE)
+            # click), step over the divider in the direction of travel. The
+            # changed range starts at the divider only when the selection moved
+            # up onto it. Deferred: the list is still moving its cursor; high
+            # priority: before the redraw.
+            step = -1 if position == selected and n_items > 1 else 1
+            GLib.idle_add(self._skip_divider, selected, step, priority=GLib.PRIORITY_HIGH_IDLE)
             return  # keep the details of the previous service meanwhile
-        self._last_selected = position
         self._on_service_selected()
-        self._refresh_cells(self.svc_view)
 
     def _skip_divider(self, position: int, step: int) -> bool:
-        count = self.svc_store.get_n_items()
+        # The divider is never the first or last row: position + step is a service.
         if self.svc_sel.get_selected() == position and self._is_divider(self.svc_view, position):
-            target = position + step if 0 <= position + step < count else position - step
-            if 0 <= target < count:
-                self._select_row(self.svc_view, target)
+            self._select_row(self.svc_view, position + step)
         return GLib.SOURCE_REMOVE
 
     def _on_service_activated(self, _view, position: int) -> None:
