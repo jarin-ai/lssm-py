@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Linux systemctl manager
+GenericName=Service Manager
+Comment=Manage systemd services and user scripts
+Exec=lssm-gui
+Icon=preferences-system
+Terminal=false
+Categories=System;Monitor;
+Keywords=systemd;systemctl;service;daemon;journal;script;
+StartupNotify=true

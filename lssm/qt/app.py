@@ -6,7 +6,7 @@ import os
 import signal
 import sys
 
-from .. import __version__
+from .. import APP_ID, __version__
 from ..config import Options
 from ..prefs import PrefsStore
 from .compat import QtWidgets
@@ -27,7 +27,7 @@ def run(options: Options, notice: str | None = None) -> int:
     app = QtWidgets.QApplication(sys.argv[:1])
     app.setApplicationName("lssm-gui")
     app.setApplicationVersion(__version__)
-    app.setDesktopFileName("lssm-gui")
+    app.setDesktopFileName(APP_ID)  # matches the installed .desktop file (Wayland app_id)
     install_icon_theme()
     app.setWindowIcon(icon("preferences-system"))
 

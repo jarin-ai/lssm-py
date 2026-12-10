@@ -64,6 +64,30 @@ or
 python3 -m lssm
 ```
 
+## Installing as a package
+
+`packaging/build.sh` builds native packages into `dist/`. Both are architecture-independent (`all` / `noarch`). They install the app to `/usr/share/lssm-py`, the `lssm-gui` command to `/usr/bin`, and a menu entry. The toolkit, VTE, polkit, and `sudo` come from the distribution as dependencies, so the package installs them for you.
+
+| Command | Output | Build requirement |
+|---|---|---|
+| `packaging/build.sh deb` | `lssm-gui_<version>-1_all.deb` for Debian, Ubuntu, Mint | `dpkg-deb` (always present on Debian-based systems) |
+| `packaging/build.sh rpm` | `lssm-gui-<version>-1.noarch.rpm` for Fedora, RHEL, openSUSE | `rpmbuild`: `sudo dnf install rpm-build python3-devel desktop-file-utils` on Fedora, or `sudo apt install rpm` on Debian/Ubuntu |
+| `packaging/build.sh` | both | both |
+
+The version comes from `__version__` in `lssm/__init__.py`. `PKG_RELEASE` and `MAINTAINER` (`Name <email>`, the default comes from `git config`) override the package revision and the `.deb` maintainer. The RPM build also runs the unit tests. Build the RPM on Fedora to get precompiled bytecode; on other hosts the package works the same but compiles at each start.
+
+Install with:
+
+```bash
+sudo apt install ./dist/lssm-gui_0.1.0-1_all.deb
+```
+
+```bash
+sudo dnf install ./dist/lssm-gui-0.1.0-1.noarch.rpm
+```
+
+Both packages pull in the GTK frontend by default. Use `sudo apt install python3-pyqt6` or `sudo dnf install python3-pyqt6` to add Qt. Uninstall with `sudo apt remove lssm-gui` or `sudo dnf remove lssm-gui`.
+
 ### Command-line options
 
 These match `service_manager.sh`:
@@ -109,7 +133,7 @@ The Qt frontend uses PyQt6, or PySide6 if PyQt6 is missing. Set `QT_API=pyside6`
 
 ### Desktop launcher (optional)
 
-Save the following as `~/.local/share/applications/lssm-gui.desktop`, replacing the path:
+The packages install a menu entry. When running from a checkout, save the following as `~/.local/share/applications/io.github.lssm.ServiceManager.desktop`, replacing the path. The file name must match the app ID so that Wayland compositors link the window to the entry:
 
 ```ini
 [Desktop Entry]
@@ -118,7 +142,7 @@ Name=Linux systemctl manager
 Comment=Manage systemd services and user scripts
 Exec=/path/to/lssm-py/lssm-gui
 Icon=preferences-system
-Categories=System;Settings;
+Categories=System;Monitor;
 ```
 
 ## Keyboard shortcuts
@@ -150,6 +174,11 @@ Single-letter shortcuts work whenever the text cursor is not in a text field.
 
 ```
 lssm-gui            launcher script
+packaging/
+  build.sh          builds the .deb and .rpm into dist/
+  install.sh        installs the files into a staging root (shared by both packages)
+  lssm-gui.spec     RPM spec
+  io.github.lssm.ServiceManager.desktop   menu entry
 lssm/
   config.py         CLI parsing and config/log path resolution
   toolkits.py       toolkit names, availability checks (imports no toolkit)
@@ -183,3 +212,7 @@ python3 -m unittest discover -s tests -t .
 - Removing a script from the list asks for confirmation. The script file itself is never deleted.
 - Service actions that are dismissed at the password prompt are logged with `RESULT="CANCELLED"`.
 - Scripts can also be run as administrator (`sudo`). The run is logged as a normal `SCRIPT_RUN` entry with `(as root via sudo)` appended to `DETAILS`. Stop sends Ctrl+C to the terminal, because a normal user cannot signal the root-owned `sudo` process directly.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
