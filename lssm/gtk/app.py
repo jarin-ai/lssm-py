@@ -13,7 +13,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 from .. import APP_ID, APP_NAME, __version__  # noqa: E402
 from ..config import Options  # noqa: E402
 from ..prefs import THEMES, PrefsStore  # noqa: E402
-from ..toolkits import TOOLKIT_GTK, TOOLKITS, is_available  # noqa: E402
+from ..toolkits import TOOLKIT_GTK, TOOLKITS, is_available, request_restart  # noqa: E402
 from ..uicommon import SHORTCUTS, STATUS_COLORS, toolkit_change_message  # noqa: E402
 from .dialogs import connect_window_closed  # noqa: E402
 from .theme import ThemeManager  # noqa: E402
@@ -100,8 +100,8 @@ class Application(Gtk.Application):
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
-        for name, callback in (("quit", self._on_quit), ("shortcuts", self._on_shortcuts),
-                               ("about", self._on_about)):
+        for name, callback in (("quit", self._on_quit), ("restart", self._on_restart),
+                               ("shortcuts", self._on_shortcuts), ("about", self._on_about)):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", callback)
             self.add_action(action)
@@ -113,17 +113,23 @@ class Application(Gtk.Application):
             self.window = MainWindow(self, self.options, self.settings, self.notice)
         self.window.present()
 
-    def _on_quit(self, *_a) -> None:
+    def _on_quit(self, *_a, restart: bool = False) -> None:
         window = self.window
         if window is None:
             self.quit()
             return
 
         def quit_now() -> None:
+            if restart:
+                request_restart()
             window.destroy()
             self.quit()
 
-        window.confirm_close(quit_now)
+        window.confirm_close(quit_now, restarting=restart)
+
+    def _on_restart(self, *_a) -> None:
+        """Quit, then start again (see :func:`lssm.__main__.main`), e.g. with another toolkit."""
+        self._on_quit(restart=True)
 
     def _on_theme_changed(self, action: Gio.SimpleAction, value: GLib.Variant) -> None:
         theme = value.get_string()

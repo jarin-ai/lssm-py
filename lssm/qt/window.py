@@ -11,7 +11,7 @@ from ..prefs import THEMES, PrefsStore
 from ..refresh import ServiceRefresher
 from ..scripts import Script, ScriptStore
 from ..services import ServiceStore
-from ..toolkits import TOOLKIT_QT, TOOLKITS, is_available, label
+from ..toolkits import TOOLKIT_QT, TOOLKITS, is_available, label, request_restart
 from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, SHORTCUTS, STATUS_COLORS,
                         UNIT_COLORS, accel_label, active_color, scripts_count_text,
                         services_count_text, toolkit_change_message)
@@ -283,6 +283,7 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         self._initialized = False
         self._closing = False
         self._confirming_close = False
+        self._restarting = False  # set by restart_app while its close() runs
         self._refresher = ServiceRefresher(
             self.services, dialogs.run_in_thread,
             on_busy=lambda running: self.refresh_btn.setEnabled(not running),
@@ -377,6 +378,7 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
             "shortcuts": a("&Keyboard Shortcuts", self.show_shortcuts, ("F1", "Ctrl+?")),
             "about": a("&About", self.show_about),
             "quit": a("&Quit", self.close, ("Ctrl+Q",)),
+            "restart-app": a("Restart &Application", self.restart_app),
             "show-resources": a("Show &Resource Columns", self._set_resource_columns,
                                 checkable=True, checked=prefs.show_resources),
             "auto-refresh": a(f"&Auto-refresh every {AUTO_REFRESH_SECONDS} s", self._set_auto_refresh,
@@ -572,6 +574,7 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         menu.addSection("Toolkit (applies after restart)")
         for action in self.toolkit_group.actions():
             menu.addAction(action)
+        menu.addAction(self.act["restart-app"])
         menu.addSeparator()
         menu.addAction(self.act["open-config-dir"])
         menu.addAction(self.act["clear-config"])
@@ -1125,13 +1128,24 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
     # ------------------------------------------------------------------
     # Closing
     # ------------------------------------------------------------------
+    def restart_app(self) -> None:
+        """Quit, then start again (see :func:`lssm.__main__.main`), e.g. with another toolkit."""
+        self._restarting = True
+        try:
+            self.close()
+        finally:
+            self._restarting = False
+
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
         confirmed: list[bool] = []
+        restarting = self._restarting
         # The question is modal, so the answer is known when confirm_close returns.
-        self.confirm_close(lambda: confirmed.append(True))
+        self.confirm_close(lambda: confirmed.append(True), restarting=restarting)
         if not confirmed:
             event.ignore()
             return
+        if restarting:
+            request_restart()
         self._closing = True
         self._save_geometry()
         self.auto_timer.stop()

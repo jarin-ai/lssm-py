@@ -56,3 +56,48 @@ def is_available(toolkit: str, find_spec: Callable = importlib.util.find_spec) -
     if toolkit == TOOLKIT_QT:
         return any(_spec_exists(b, find_spec) for b in QT_BINDINGS)
     return _spec_exists("gi", find_spec)
+
+
+# ---------------------------------------------------------------------------
+# Restarting the application (to switch toolkits without leaving the app)
+# ---------------------------------------------------------------------------
+
+_restart_requested = False
+
+
+def request_restart() -> None:
+    """Ask :func:`lssm.__main__.main` to start the app again once the GUI has quit."""
+    global _restart_requested
+    _restart_requested = True
+
+
+def restart_requested() -> bool:
+    return _restart_requested
+
+
+def _is_toolkit_option(arg: str) -> bool:
+    """``--toolkit``, ``--toolkit=qt`` or an abbreviation argparse accepts (``--tool``)."""
+    name = arg.split("=", 1)[0]
+    return len(name) >= 3 and "--toolkit".startswith(name)
+
+
+def restart_command(argv0: str, args: list[str], executable: str, frozen: bool = False) -> list[str]:
+    """Command line that starts the app again with the same options.
+
+    ``--toolkit`` is left out, so the restarted app uses the saved Toolkit
+    setting: that is what a restart from the menu is for.
+    """
+    kept: list[str] = []
+    skip_value = False
+    for arg in args:
+        if skip_value:
+            skip_value = False
+        elif _is_toolkit_option(arg):
+            skip_value = "=" not in arg
+        else:
+            kept.append(arg)
+    if frozen:  # a bundled executable: it is the program itself
+        return [executable, *kept]
+    if os.path.basename(argv0) == "__main__.py":  # started as ``python3 -m lssm``
+        return [executable, "-m", __package__ or "lssm", *kept]
+    return [executable, argv0, *kept]

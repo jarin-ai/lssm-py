@@ -112,7 +112,8 @@ def toolkit_change_message(selected: str, running: str, available: bool) -> tupl
     if not available:
         return (f"{label(selected)} is not installed ({INSTALL_HINTS[selected]}); "
                 f"{label(running)} stays in use until it is.", "warning")
-    return f"Toolkit set to {label(selected)}. Restart the application to switch.", "info"
+    return (f"Toolkit set to {label(selected)}. Choose Restart Application in the main menu "
+            "to switch.", "info")
 
 
 # ---------------------------------------------------------------------------

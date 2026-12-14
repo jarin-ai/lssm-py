@@ -50,7 +50,29 @@ def _run_qt(options, notice: str | None) -> int:
     return run(options, notice)
 
 
+def _restart(argv: list[str] | None) -> None:
+    """Replace this process with a new run of the app (same options, saved toolkit)."""
+    import os
+
+    from .toolkits import restart_command
+
+    args = sys.argv[1:] if argv is None else argv
+    command = restart_command(sys.argv[0], args, sys.executable, getattr(sys, "frozen", False))
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os.execv(command[0], command)
+
+
 def main(argv: list[str] | None = None) -> int:
+    code = _start(argv)
+    from .toolkits import restart_requested
+
+    if code == 0 and restart_requested():
+        _restart(argv)  # does not return
+    return code
+
+
+def _start(argv: list[str] | None) -> int:
     from .config import parse_args
     from .prefs import load_prefs
     from .toolkits import INSTALL_HINTS, TOOLKIT_QT, label, other

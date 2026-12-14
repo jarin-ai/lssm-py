@@ -232,8 +232,10 @@ class MainWindowLogic:
 
         self.refresh_services(reload_units=True, then=after)
 
-    def confirm_close(self, on_confirmed: Callable[[], None]) -> None:
+    def confirm_close(self, on_confirmed: Callable[[], None], restarting: bool = False) -> None:
         """Before quitting: confirm, terminate and log any running scripts, then call ``on_confirmed``.
+
+        ``restarting`` words the question for Restart Application instead of Quit.
 
         Without running scripts ``on_confirmed`` is called right away; while
         the question is open, further calls do nothing.
@@ -256,8 +258,8 @@ class MainWindowLogic:
         def keep() -> None:
             self._confirming_close = False
 
-        self._confirm("Scripts are still running", f"Quitting terminates {names}.",
-                      "_Stop and Quit", stop_all, keep)
+        verb, button = ("Restarting", "_Stop and Restart") if restarting else ("Quitting", "_Stop and Quit")
+        self._confirm("Scripts are still running", f"{verb} terminates {names}.", button, stop_all, keep)
 
     # -- scripts ----------------------------------------------------------
     def selected_script(self) -> Script | None:

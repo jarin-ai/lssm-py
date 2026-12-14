@@ -248,6 +248,7 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         toolkit_section = Gio.Menu()
         toolkit_section.append("_GTK", "app.toolkit::gtk")
         toolkit_section.append("_Qt", "app.toolkit::qt")
+        toolkit_section.append("Restart _Application", "app.restart")
         menu.append_section("Toolkit (applies after restart)", toolkit_section)
         cfg_section = Gio.Menu()
         cfg_section.append("_Open Config Folder", "win.open-config-dir")

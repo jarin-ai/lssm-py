@@ -615,6 +615,25 @@ class ToolkitTests(TmpDirTest):
         self.assertEqual(self._main("gtk", {"gtk", "qt"}), (0, ["gtk", "run:False"]))
         self.assertEqual(self._main("gtk", {"gtk", "qt"}, "--toolkit", "qt"), (0, ["qt", "run:False"]))
 
+    def test_restart_command_drops_toolkit_option(self) -> None:
+        cmd = toolkits.restart_command
+        args = ["--no-log", "--toolkit", "qt", "--config", "/c", "--toolkit=gtk", "--tool", "qt"]
+        self.assertEqual(cmd("/opt/lssm-gui", args, "/usr/bin/python3"),
+                         ["/usr/bin/python3", "/opt/lssm-gui", "--no-log", "--config", "/c"])
+        self.assertEqual(cmd("/src/lssm/__main__.py", ["--toolkit=qt"], "/usr/bin/python3"),
+                         ["/usr/bin/python3", "-m", "lssm"])
+        self.assertEqual(cmd("lssm-gui", ["--log", "/l"], "/opt/lssm-gui", frozen=True),
+                         ["/opt/lssm-gui", "--log", "/l"])
+
+    def test_main_restarts_only_when_asked(self) -> None:
+        with mock.patch.object(entry, "_restart") as restart:
+            self._main("gtk", {"gtk"})
+            restart.assert_not_called()
+            with mock.patch.object(toolkits, "_restart_requested", True):
+                self._main("gtk", {"gtk"})
+                self.assertEqual(self._main("gtk", set()), (1, ["gtk", "qt"]))  # failed run: no restart
+        restart.assert_called_once()
+
     def test_main_falls_back_unless_explicit(self) -> None:
         self.assertEqual(self._main("qt", {"gtk"}), (0, ["qt", "gtk", "run:True"]))
         self.assertEqual(self._main("gtk", {"gtk"}, "--toolkit", "qt"), (1, ["qt"]))
@@ -1076,6 +1095,9 @@ class WindowLogicTests(TmpDirTest):
         win.pending_answer[0]()  # stop and quit
         runner.terminate.assert_called_once_with()
         confirmed.assert_called_once_with()
+        win.answer = None
+        win.confirm_close(confirmed, restarting=True)
+        self.assertEqual(win.questions[-1][1:], ("Restarting terminates <b>a&lt;b</b>.", "_Stop and Restart"))
 
     def test_pin_toggle(self) -> None:
         win = self.win

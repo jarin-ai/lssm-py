@@ -15,7 +15,7 @@ A desktop app (Python, **GTK 4 or Qt 6**) for monitoring, managing, and inspecti
 | Search | `f`: case-insensitive filter on name and description/path | Search bar (`f`, `/`, Ctrl+F) that filters both views live |
 | Clear config and logs | `c`, with a prompt | Same. The dialog lists the exact files that will be deleted |
 | Audit log | `[time] ACTION=… TARGET=… RESULT=… DETAILS=…` | Identical format and file |
-| GUI toolkit | n/a | **GTK** or **Qt**, chosen under *Toolkit* in the main menu. The choice takes effect at the next start, and only the chosen toolkit is loaded (see [GTK or Qt](#gtk-or-qt)) |
+| GUI toolkit | n/a | **GTK** or **Qt**, chosen under *Toolkit* in the main menu. The choice takes effect at the next start (*Restart Application* in the same menu switches right away), and only the chosen toolkit is loaded (see [GTK or Qt](#gtk-or-qt)) |
 | Theme | Follows the terminal | **Follow System**, **Light**, or **Dark** in the main menu. With GTK, *Follow System* uses the desktop's GTK theme and also honors the desktop-wide dark style preference (XDG portal `color-scheme`, as on GNOME 42+). *Light* and *Dark* use the theme's light or dark variant, switching to a sibling theme such as `Mint-Y-Dark-Orange` when the theme has no built-in dark stylesheet. Qt handles this differently (see [GTK or Qt](#gtk-or-qt)) |
 | Remembered settings | None | Toolkit, theme, resource columns, auto-refresh, journal line count, and window size / maximized state are saved to `lssm-gui.conf` and restored at the next start (see [Settings file](#settings-file)) |
 | Help | `h` cheat sheet | Keyboard Shortcuts window (`h`, F1) and an About dialog showing the paths in use |
@@ -122,7 +122,7 @@ Missing or invalid values fall back to the defaults shown above.
 
 ### GTK or Qt
 
-The app has two frontends with the same features, layout, and keyboard shortcuts: one built with GTK 4, one with Qt 6. Pick one under **Toolkit** in the main menu. The choice is saved as `toolkit=` in `lssm-gui.conf` and read once at startup, so it takes effect when you restart the app. Only the chosen toolkit is imported: a Qt session never loads GTK, and a GTK session never loads Qt. `--toolkit` overrides the setting for a single run.
+The app has two frontends with the same features, layout, and keyboard shortcuts: one built with GTK 4, one with Qt 6. Pick one under **Toolkit** in the main menu. The choice is saved as `toolkit=` in `lssm-gui.conf` and read once at startup, so it takes effect when you restart the app: **Restart Application**, below the toolkit choice, does that in one step (it asks first if scripts are still running, and keeps your command-line options except `--toolkit`). Only the chosen toolkit is imported: a Qt session never loads GTK, and a GTK session never loads Qt. `--toolkit` overrides the setting for a single run.
 
 If the saved toolkit isn't installed, the app starts with the other one, prints a warning, and shows it in the status bar, so the menu stays reachable and you can switch back. An explicit `--toolkit` is never replaced: if that toolkit is missing, the app exits with an error.
 
@@ -181,7 +181,7 @@ packaging/
   io.github.lssm.ServiceManager.desktop   menu entry
 lssm/
   config.py         CLI parsing and config/log path resolution
-  toolkits.py       toolkit names, availability checks (imports no toolkit)
+  toolkits.py       toolkit names, availability checks, restart command (imports no toolkit)
   prefs.py          GUI settings file (lssm-gui.conf) and theme-variant lookup (no GUI)
   audit.py          audit log (same format as lssm-tui)
   services.py       systemctl/ps queries, pinned services, actions (no GUI)
