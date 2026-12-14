@@ -12,11 +12,9 @@ from ..refresh import ServiceRefresher
 from ..scripts import Script, ScriptStore
 from ..services import ServiceStore
 from ..toolkits import TOOLKIT_QT, TOOLKITS, is_available, label
-from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, CONFIRMED_SERVICE_ACTIONS,
-                        SHORTCUTS, STATUS_COLORS, UNIT_COLORS, accel_label, active_color,
-                        script_result_status, scripts_count_text, service_action_cancelled,
-                        service_action_question, service_action_result, service_action_running,
-                        services_count_text, toolkit_change_message)
+from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, SHORTCUTS, STATUS_COLORS,
+                        UNIT_COLORS, accel_label, active_color, script_result_status,
+                        scripts_count_text, services_count_text, toolkit_change_message)
 from ..windowlogic import MainWindowLogic
 from . import dialogs
 from .compat import API, QT_VERSION, QtCore, QtGui, QtWidgets, Qt, enum_value
@@ -263,6 +261,8 @@ class ListView(QtWidgets.QTreeView):
 
 class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
     TextViewer = dialogs.TextViewerDialog
+    markup_escape = staticmethod(esc)
+    _run_in_thread = staticmethod(dialogs.run_in_thread)
 
     def __init__(self, options: Options, settings: PrefsStore, theme: ThemeManager,
                  notice: str | None = None) -> None:
@@ -281,10 +281,11 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         self._run_dialogs: dict[str, dialogs.ScriptRunDialog] = {}
         self._initialized = False
         self._closing = False
+        self._confirming_close = False
         self._refresher = ServiceRefresher(
             self.services, dialogs.run_in_thread,
             on_busy=lambda running: self.refresh_btn.setEnabled(not running),
-            on_done=self._on_services_refreshed, is_closed=lambda: self._closing)
+            on_done=self._on_services_refreshed, is_closed=self._is_closed)
         self._shortcuts_dlg: QtWidgets.QDialog | None = None
         self._visible_services: tuple[list[str], list[str]] = ([], [])
         self._dim_labels: list[tuple[QtWidgets.QLabel, float]] = []
@@ -984,30 +985,6 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         if not QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(folder))):
             self.set_status(f"Error: cannot open {folder}", "error")
 
-    def on_clear_config(self) -> None:
-        files = [self.paths.config_file, self.paths.scripts_config_file]
-        if not self.options.no_log:
-            files.append(self.paths.log_file)
-        listing = "<br>".join(f"<tt>{esc(str(f))}</tt>" for f in files)
-        if not dialogs.confirm(self, "Delete config and log files?",
-                               f"The following files will be deleted:<br>{listing}<br><br>"
-                               "Pinned services and registered scripts will be lost.",
-                               "_Delete"):
-            self.set_status("Clear cancelled by user.")
-            return
-        self.services.delete_config()
-        self.scripts.delete_config()
-        self.audit.delete()
-        self.scripts.load()
-        self._populate_scripts()
-        self.set_status("Re-initializing defaults…", busy=True)
-
-        def after() -> None:
-            self.audit.log("CLEAR", "CONFIG_AND_LOGS", "SUCCESS", "Deleted config and logs, reset to defaults")
-            self.set_status("Config and log files deleted. Defaults re-initialized.", "success")
-
-        self.refresh_services(reload_units=True, then=after)
-
     def show_shortcuts(self) -> None:
         if self._shortcuts_dlg is not None:  # one window: pressing F1 again raises it
             self._shortcuts_dlg.show()
@@ -1076,31 +1053,21 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
             self._on_script_selected()
 
     # ------------------------------------------------------------------
+    # Hooks of MainWindowLogic's service, config and script actions
+    # ------------------------------------------------------------------
+    def _confirm(self, title: str, body: str, accept_label: str,
+                 on_accept: Callable[[], None], on_cancel: Callable[[], None] | None = None) -> None:
+        dialogs.confirm(self, title, body, accept_label, on_accept, on_cancel)
+
+    def _is_closed(self) -> bool:
+        return self._closing
+
+    def _refresh_service_rows(self) -> None:
+        self.svc_model.refresh()
+
+    # ------------------------------------------------------------------
     # Service actions
     # ------------------------------------------------------------------
-    def on_svc_action(self, action: str) -> None:
-        name = self.selected_service()
-        if not name or name in self.busy:
-            return
-        if action in CONFIRMED_SERVICE_ACTIONS:
-            if not dialogs.confirm(self, *service_action_question(action, name, esc)):
-                self.set_status(service_action_cancelled(action, name))
-                return
-
-        self.busy.add(name)
-        self._update_actions()
-        self.svc_model.refresh()
-        self.set_status(service_action_running(action, name), busy=True)
-
-        def done(result, error) -> None:
-            self.busy.discard(name)
-            if self._closing:
-                return
-            self.set_status(*service_action_result(action, name, result, error))
-            self.refresh_services()
-
-        dialogs.run_in_thread(lambda: self.services.execute(name, action), done)
-
     def _pin_selected(self) -> None:
         name = self.selected_service()
         if name:
@@ -1142,19 +1109,6 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         runner.destroyed.connect(lambda *_a, n=script.name, r=runner:
                                  self._run_dialogs.pop(n, None) if self._run_dialogs.get(n) is r else None)
 
-    def confirm_close(self) -> bool:
-        """Before quitting: confirm, then terminate and log any running scripts."""
-        running = self.running_scripts()
-        if not running:
-            return True
-        names = ", ".join(f"<b>{esc(r.script.name)}</b>" for r in running)
-        if not dialogs.confirm(self, "Scripts are still running",
-                               f"Quitting terminates {names}.", "_Stop and Quit"):
-            return False
-        for runner in running:
-            runner.terminate()
-        return True
-
     def _on_script_finished(self, script: Script, code: int | None, note: str,
                             as_admin: bool = False) -> None:
         self.scripts.log_run(script.name, code, note, as_admin)
@@ -1165,23 +1119,6 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
     def _edit_script(self, script: Script | None) -> None:
         result = dialogs.ScriptEditDialog(self, self.scripts, self.paths.real_home, script).run()
         self._save_edited_script(script, result)
-
-    def on_script_remove(self) -> None:
-        script = self.selected_script()
-        if script is None:
-            return
-        if not dialogs.confirm(self, f"Remove “{script.name}”?",
-                               "The script is only removed from the list; the file "
-                               f"<tt>{esc(script.path)}</tt> is kept.",
-                               "_Remove"):
-            return
-        try:
-            msg = self.scripts.remove(script.name)
-        except OSError as exc:
-            self.set_status(f"Error: cannot save {self.scripts.config_file}: {exc}", "error")
-            return
-        self._populate_scripts()
-        self.set_status(msg)
 
     # ------------------------------------------------------------------
     # Context menu and list keys
@@ -1223,7 +1160,10 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
     # Closing
     # ------------------------------------------------------------------
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:
-        if not self.confirm_close():
+        confirmed: list[bool] = []
+        # The question is modal, so the answer is known when confirm_close returns.
+        self.confirm_close(lambda: confirmed.append(True))
+        if not confirmed:
             event.ignore()
             return
         self._closing = True

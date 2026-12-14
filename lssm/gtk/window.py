@@ -17,10 +17,8 @@ from ..prefs import PrefsStore  # noqa: E402
 from ..refresh import ServiceRefresher  # noqa: E402
 from ..scripts import Script, ScriptStore  # noqa: E402
 from ..services import ServiceStore  # noqa: E402
-from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR,  # noqa: E402
-                        CONFIRMED_SERVICE_ACTIONS, UNIT_COLORS, active_color,
-                        script_result_status, scripts_count_text, service_action_cancelled,
-                        service_action_question, service_action_result, service_action_running,
+from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, UNIT_COLORS,  # noqa: E402
+                        active_color, script_result_status, scripts_count_text,
                         services_count_text)
 from ..windowlogic import MainWindowLogic  # noqa: E402
 from . import dialogs  # noqa: E402
@@ -115,6 +113,8 @@ def _popover_at(menu: Gio.MenuModel, widget: Gtk.Widget, x: float, y: float) -> 
 
 class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
     TextViewer = dialogs.TextViewerDialog
+    markup_escape = staticmethod(GLib.markup_escape_text)
+    _run_in_thread = staticmethod(dialogs.run_in_thread)
 
     def __init__(self, app: Gtk.Application, options: Options, settings: PrefsStore,
                  notice: str | None = None) -> None:
@@ -135,7 +135,7 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         self._refresher = ServiceRefresher(
             self.services, dialogs.run_in_thread,
             on_busy=lambda running: self.refresh_btn.set_sensitive(not running),
-            on_done=self._on_services_refreshed, is_closed=lambda: self._destroyed)
+            on_done=self._on_services_refreshed, is_closed=self._is_closed)
         self._auto_refresh_id = 0
         self._visible_services: tuple[list[str], list[str]] = ([], [])
         self._close_confirmed = False
@@ -973,60 +973,18 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
 
         Gtk.FileLauncher.new(Gio.File.new_for_path(str(folder))).launch(self, None, launched)
 
-    def on_clear_config(self) -> None:
-        files = [self.paths.config_file, self.paths.scripts_config_file]
-        if not self.options.no_log:
-            files.append(self.paths.log_file)
-        listing = "\n".join(f"<tt>{GLib.markup_escape_text(str(f))}</tt>" for f in files)
-        dialogs.confirm(self, "Delete config and log files?",
-                        f"The following files will be deleted:\n{listing}\n\n"
-                        "Pinned services and registered scripts will be lost.",
-                        "_Delete", self._clear_config,
-                        lambda: self.set_status("Clear cancelled by user."))
-
-    def _clear_config(self) -> None:
-        self.services.delete_config()
-        self.scripts.delete_config()
-        self.audit.delete()
-        self.scripts.load()
-        self._populate_scripts()
-        self.set_status("Re-initializing defaults…", busy=True)
-
-        def after() -> None:
-            self.audit.log("CLEAR", "CONFIG_AND_LOGS", "SUCCESS", "Deleted config and logs, reset to defaults")
-            self.set_status("Config and log files deleted. Defaults re-initialized.", "success")
-
-        self.refresh_services(reload_units=True, then=after)
-
     # ------------------------------------------------------------------
-    # Service actions
+    # Hooks of MainWindowLogic's service, config and script actions
     # ------------------------------------------------------------------
-    def on_svc_action(self, action: str) -> None:
-        name = self.selected_service()
-        if not name or name in self.busy:
-            return
-        if action in CONFIRMED_SERVICE_ACTIONS:
-            title, body, accept = service_action_question(action, name, GLib.markup_escape_text)
-            dialogs.confirm(self, title, body, accept,
-                            lambda: self._run_svc_action(name, action),
-                            lambda: self.set_status(service_action_cancelled(action, name)))
-        else:
-            self._run_svc_action(name, action)
+    def _confirm(self, title: str, body: str, accept_label: str,
+                 on_accept: Callable[[], None], on_cancel: Callable[[], None] | None = None) -> None:
+        dialogs.confirm(self, title, body, accept_label, on_accept, on_cancel)
 
-    def _run_svc_action(self, name: str, action: str) -> None:
-        if name in self.busy:
-            return
-        self.busy.add(name)
-        self._update_actions()
+    def _is_closed(self) -> bool:
+        return self._destroyed
+
+    def _refresh_service_rows(self) -> None:
         self._refresh_cells(self.svc_view)
-        self.set_status(service_action_running(action, name), busy=True)
-
-        def done(result, error) -> None:
-            self.busy.discard(name)
-            self.set_status(*service_action_result(action, name, result, error))
-            self.refresh_services()
-
-        dialogs.run_in_thread(lambda: self.services.execute(name, action), done)
 
     # ------------------------------------------------------------------
     # Script actions
@@ -1055,29 +1013,6 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         self._run_dialogs[script.name] = runner
         runner.dialog.connect("destroy", lambda *_: self._run_dialogs.pop(script.name, None)
                               if self._run_dialogs.get(script.name) is runner else None)
-
-    def confirm_close(self, on_confirmed: Callable[[], None]) -> None:
-        """Before quitting: confirm, terminate and log any running scripts, then call ``on_confirmed``."""
-        running = self.running_scripts()
-        if not running:
-            on_confirmed()
-            return
-        if self._confirming_close:  # the question is already open
-            return
-        self._confirming_close = True
-        names = ", ".join(f"<b>{GLib.markup_escape_text(r.script.name)}</b>" for r in running)
-
-        def stop_all() -> None:
-            self._confirming_close = False
-            for runner in self.running_scripts():
-                runner.terminate()
-            on_confirmed()
-
-        def keep() -> None:
-            self._confirming_close = False
-
-        dialogs.confirm(self, "Scripts are still running",
-                        f"Quitting terminates {names}.", "_Stop and Quit", stop_all, keep)
 
     def _on_close_request(self, *_a) -> bool:
         """``True`` keeps the window open while the user decides about running scripts."""
@@ -1110,24 +1045,6 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
     def _edit_script(self, script: Script | None) -> None:
         dialogs.ScriptEditDialog(self, self.scripts, self.paths.real_home, script,
                                  lambda result: self._save_edited_script(script, result))
-
-    def on_script_remove(self) -> None:
-        script = self.selected_script()
-        if script is None:
-            return
-        dialogs.confirm(self, f"Remove “{script.name}”?",
-                        "The script is only removed from the list; the file "
-                        f"<tt>{GLib.markup_escape_text(script.path)}</tt> is kept.",
-                        "_Remove", lambda: self._remove_script(script))
-
-    def _remove_script(self, script: Script) -> None:
-        try:
-            msg = self.scripts.remove(script.name)
-        except OSError as exc:
-            self.set_status(f"Error: cannot save {self.scripts.config_file}: {exc}", "error")
-            return
-        self._populate_scripts()
-        self.set_status(msg)
 
     # ------------------------------------------------------------------
     # Context menu

@@ -71,7 +71,13 @@ def esc(text: str) -> str:
 
 
 def confirm(parent: QtWidgets.QWidget, title: str, body_html: str, accept_label: str,
+            on_accept: Callable[[], None] | None = None, on_cancel: Callable[[], None] | None = None,
             destructive: bool = True) -> bool:
+    """Ask a yes/no question; calls ``on_accept`` or ``on_cancel`` once answered.
+
+    Same arguments as the GTK ``confirm``.  The box is modal, so the callback
+    has run when this returns; the result is also returned (True: accepted).
+    """
     box = QtWidgets.QMessageBox(parent)
     box.setIcon(QtWidgets.QMessageBox.Icon.Question)
     box.setWindowTitle(title)
@@ -85,7 +91,11 @@ def confirm(parent: QtWidgets.QWidget, title: str, body_html: str, accept_label:
     box.setDefaultButton(cancel)
     box.setEscapeButton(cancel)
     box.exec()
-    return box.clickedButton() == accept
+    accepted = box.clickedButton() == accept
+    callback = on_accept if accepted else on_cancel
+    if callback is not None:
+        callback()
+    return accepted
 
 
 def dim_color(widget: QtWidgets.QWidget, alpha: float) -> str:

@@ -805,8 +805,12 @@ if __name__ == "__main__":
 class FakeWindow(MainWindowLogic):
     """The toolkit side of a main window, reduced to what the shared logic uses."""
 
+    markup_escape = staticmethod(html.escape)
+
     def __init__(self, tmp: Path, audit: AuditLog) -> None:
-        self.paths = resolve_paths(config=str(tmp / "services.conf"))
+        self.options = parse_args(["--config", str(tmp / "services.conf"), "--log", str(audit.log_file)])
+        self.paths = self.options.paths
+        self.audit = audit
         self.services = ServiceStore(self.paths.config_file, audit)
         self.services.system = ["cron", "ssh"]
         self.services.info = {"cron": services.ServiceInfo("cron", active="active", unit="enabled")}
@@ -816,6 +820,11 @@ class FakeWindow(MainWindowLogic):
         self.busy: set[str] = set()
         self._run_dialogs: dict = {}
         self._initialized = True
+        self._confirming_close = False
+        self.closed = False
+        self.answer: bool | None = True  # how _confirm answers; None: leave the question open
+        self.questions: list[tuple[str, str, str]] = []
+        self.pending_answer = None
         self._refresher = mock.Mock()
         self.current_view = "services"
         self.svc_view = self.scr_view = object()
@@ -851,8 +860,28 @@ class FakeWindow(MainWindowLogic):
     def _focus_current_list(self):
         self.calls.append("focus")
 
-    def on_svc_action(self, action):
-        self.calls.append(("action", action))
+    def _confirm(self, title, body, accept_label, on_accept, on_cancel=None):
+        self.questions.append((title, body, accept_label))
+        if self.answer is None:
+            self.pending_answer = (on_accept, on_cancel)
+            return
+        callback = on_accept if self.answer else on_cancel
+        if callback is not None:
+            callback()
+
+    def _is_closed(self):
+        return self.closed
+
+    def _refresh_service_rows(self):
+        self.calls.append("rows")
+
+    @staticmethod
+    def _run_in_thread(work, done):
+        try:
+            result, error = work(), None
+        except Exception as exc:  # noqa: BLE001
+            result, error = None, exc
+        done(result, error)
 
     def _edit_script(self, script):
         self.calls.append(("edit", script))
@@ -908,13 +937,116 @@ class WindowLogicTests(TmpDirTest):
         self.assertFalse(any(win.enabled.values()))
 
     def test_toggles_pick_the_action(self) -> None:
-        self.win.on_svc_toggle_active()
-        self.win.on_svc_toggle_enabled()
-        self.win.selected = "ssh"  # no metadata: inactive, disabled
-        self.win.on_svc_toggle_active()
-        self.win.on_svc_toggle_enabled()
-        self.assertEqual(self.win.calls, [("action", "stop"), ("action", "disable"),
-                                          ("action", "start"), ("action", "enable")])
+        with mock.patch.object(self.win, "on_svc_action") as action:
+            self.win.on_svc_toggle_active()
+            self.win.on_svc_toggle_enabled()
+            self.win.selected = "ssh"  # no metadata: inactive, disabled
+            self.win.on_svc_toggle_active()
+            self.win.on_svc_toggle_enabled()
+        self.assertEqual([c.args[0] for c in action.call_args_list], ["stop", "disable", "start", "enable"])
+
+    def test_service_action_without_question(self) -> None:
+        win = self.win
+        with mock.patch.object(win.services, "execute", return_value=ActionResult(True, "")) as execute:
+            win.on_svc_action("restart")
+        execute.assert_called_once_with("cron", "restart")
+        self.assertEqual(win.questions, [])
+        self.assertEqual(win.statuses, [("Running systemctl restart cron…", "info"),
+                                        ("Success: 'cron' restarted.", "success")])
+        self.assertIn("rows", win.calls)
+        self.assertEqual(win.busy, set())
+        win._refresher.request.assert_called_once()
+
+    def test_service_action_asks_first(self) -> None:
+        win = self.win
+        win.answer = False
+        with mock.patch.object(win.services, "execute") as execute:
+            win.on_svc_action("stop")
+            execute.assert_not_called()
+            self.assertEqual(win.questions[0][0], "Stop “cron”?")
+            self.assertEqual(win.statuses, [("Action cancelled: 'stop' on 'cron'.", "info")])
+            win.answer = True
+            execute.return_value = ActionResult(False, "boom")
+            win.on_svc_action("disable")
+            execute.assert_called_once_with("cron", "disable")
+        self.assertEqual(win.statuses[-1], ("Error: Failed to disable 'cron': boom", "error"))
+
+    def test_service_action_ignored_while_busy_and_after_close(self) -> None:
+        win = self.win
+        win.busy.add("cron")
+        with mock.patch.object(win.services, "execute") as execute:
+            win.on_svc_action("restart")
+            execute.assert_not_called()
+            win.busy.clear()
+            execute.side_effect = lambda *_a: (setattr(win, "closed", True), ActionResult(True, ""))[1]
+            win.on_svc_action("restart")
+        self.assertEqual(win.statuses, [("Running systemctl restart cron…", "info")])  # no result shown
+        win._refresher.request.assert_not_called()
+        self.assertEqual(win.busy, set())
+
+    def test_clear_config(self) -> None:
+        win = self.win
+        win.paths.config_file.write_text("cron\n")
+        win.audit.log("x", "y", "z")
+        win.answer = False
+        win.on_clear_config()
+        self.assertEqual(win.statuses[-1], ("Clear cancelled by user.", "info"))
+        self.assertTrue(win.paths.config_file.exists())
+        title, body, accept = win.questions[0]
+        self.assertEqual((title, accept), ("Delete config and log files?", "_Delete"))
+        self.assertIn(f"<tt>{html.escape(str(win.paths.log_file))}</tt>", body)
+        win.answer = True
+        win.on_clear_config()
+        self.assertFalse(win.paths.config_file.exists())
+        self.assertEqual(win.statuses[-1], ("Re-initializing defaults…", "info"))
+        kwargs = win._refresher.request.call_args
+        self.assertTrue(kwargs.args[0])  # the unit list is reloaded
+        kwargs.args[1]()  # the refresh finished
+        self.assertEqual(win.statuses[-1], ("Config and log files deleted. Defaults re-initialized.", "success"))
+        self.assertIn('ACTION="CLEAR"', self.log_lines()[-1])
+
+    def test_clear_config_without_log_lists_no_log(self) -> None:
+        self.win.options = parse_args(["--config", str(self.tmp / "services.conf"), "--no-log"])
+        self.win.answer = False
+        self.win.on_clear_config()
+        self.assertNotIn(str(self.win.paths.log_file), self.win.questions[0][1])
+
+    def test_remove_script(self) -> None:
+        win = self.win
+        win._save_edited_script(None, ("b", "/b&c.sh"))
+        win.selected_script_name_value = "b"
+        win.answer = False
+        win.on_script_remove()
+        self.assertEqual(len(win.scripts.scripts), 1)
+        self.assertIn("<tt>/b&amp;c.sh</tt>", win.questions[0][1])
+        win.answer = True
+        win.on_script_remove()
+        self.assertEqual(win.scripts.scripts, [])
+        self.assertEqual(win.statuses[-1], ("Removed script 'b' from config.", "info"))
+
+    def test_confirm_close(self) -> None:
+        win = self.win
+        confirmed = mock.Mock()
+        win.confirm_close(confirmed)  # nothing running: no question
+        confirmed.assert_called_once_with()
+        self.assertEqual(win.questions, [])
+        runner = mock.Mock(running=True, script=Script("a<b", "/a.sh"))
+        win._run_dialogs = {"a<b": runner}
+        win.answer = None
+        confirmed.reset_mock()
+        win.confirm_close(confirmed)
+        win.confirm_close(confirmed)  # already asking: no second question
+        self.assertEqual(len(win.questions), 1)
+        self.assertEqual(win.questions[0][1], "Quitting terminates <b>a&lt;b</b>.")
+        on_accept, on_cancel = win.pending_answer
+        on_cancel()  # keep running
+        runner.terminate.assert_not_called()
+        confirmed.assert_not_called()
+        win.confirm_close(confirmed)  # asks again
+        self.assertEqual(len(win.questions), 2)
+        win.pending_answer[0]()  # stop and quit
+        runner.terminate.assert_called_once_with()
+        confirmed.assert_called_once_with()
 
     def test_pin_toggle(self) -> None:
         win = self.win

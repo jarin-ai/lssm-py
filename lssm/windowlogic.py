@@ -11,6 +11,8 @@ from typing import Callable
 
 from .scripts import Script
 from .services import ServiceInfo, journal, status
+from .uicommon import (CONFIRMED_SERVICE_ACTIONS, service_action_cancelled, service_action_question,
+                       service_action_result, service_action_running)
 
 # Actions that need a selected service that has no action running.
 SERVICE_CONTROL_ACTIONS = ("svc-toggle-active", "svc-restart", "svc-toggle-enabled")
@@ -35,17 +37,25 @@ def service_buttons(info: ServiceInfo, pinned: bool) -> dict[str, tuple[str, str
 class MainWindowLogic:
     """Shared ``MainWindow`` behaviour.
 
-    The window sets ``services``, ``scripts``, ``settings``, ``paths``,
-    ``query``, ``busy``, ``_run_dialogs``, ``_refresher`` and ``_initialized``,
-    and the class attribute ``TextViewer`` (its ``TextViewerDialog``).  It
-    provides ``current_view``, ``selected_service()``,
-    ``selected_script_name()``, ``set_status()``, ``_populate_services()``,
-    ``_populate_scripts()``, ``_select_service()``, ``_focus_current_list()``,
-    ``on_svc_action()``, ``_edit_script()``, and the hooks ``_defer()``,
-    ``_set_action_enabled()`` and ``_show_service_buttons()``.
+    The window sets ``services``, ``scripts``, ``settings``, ``options``,
+    ``paths``, ``audit``, ``query``, ``busy``, ``_run_dialogs``,
+    ``_refresher``, ``_initialized`` and ``_confirming_close``, and the class
+    attributes ``TextViewer`` (its ``TextViewerDialog``), ``markup_escape``
+    (escapes text for its markup) and ``_run_in_thread`` (its
+    ``run_in_thread``).  It provides ``current_view``,
+    ``selected_service()``, ``selected_script_name()``, ``set_status()``,
+    ``_populate_services()``, ``_populate_scripts()``, ``_select_service()``,
+    ``_focus_current_list()``, ``_edit_script()``, and the hooks
+    ``_confirm()``, ``_is_closed()``, ``_refresh_service_rows()``,
+    ``_defer()``, ``_set_action_enabled()`` and ``_show_service_buttons()``.
+
+    ``_confirm(title, body, accept_label, on_accept, on_cancel=None)`` asks
+    a yes/no question and calls one of the callbacks once it is answered.
     """
 
     TextViewer: type
+    markup_escape: Callable[[str], str]
+    _run_in_thread: Callable
 
     # -- settings ---------------------------------------------------------
     def save_setting(self, **changes) -> None:
@@ -111,6 +121,36 @@ class MainWindowLogic:
         if error is not None:
             self.set_status(f"Error: failed to query systemd: {error}", "error")
 
+    def on_svc_action(self, action: str) -> None:
+        """Run ``systemctl action`` on the selected service, asking first for stop/disable."""
+        name = self.selected_service()
+        if not name or name in self.busy:
+            return
+        if action in CONFIRMED_SERVICE_ACTIONS:
+            title, body, accept = service_action_question(action, name, self.markup_escape)
+            self._confirm(title, body, accept,
+                          lambda: self._run_svc_action(name, action),
+                          lambda: self.set_status(service_action_cancelled(action, name)))
+        else:
+            self._run_svc_action(name, action)
+
+    def _run_svc_action(self, name: str, action: str) -> None:
+        if name in self.busy:
+            return
+        self.busy.add(name)
+        self._update_actions()
+        self._refresh_service_rows()
+        self.set_status(service_action_running(action, name), busy=True)
+
+        def done(result, error) -> None:
+            self.busy.discard(name)
+            if self._is_closed():
+                return
+            self.set_status(*service_action_result(action, name, result, error))
+            self.refresh_services()
+
+        self._run_in_thread(lambda: self.services.execute(name, action), done)
+
     def on_svc_toggle_active(self) -> None:
         name = self.selected_service()
         if name:
@@ -165,6 +205,59 @@ class MainWindowLogic:
             self.TextViewer(self, f"Status: {name}", "systemctl status " + name,
                             lambda _n: status(name))
 
+    # -- config -----------------------------------------------------------
+    def on_clear_config(self) -> None:
+        files = [self.paths.config_file, self.paths.scripts_config_file]
+        if not self.options.no_log:
+            files.append(self.paths.log_file)
+        listing = "\n".join(f"<tt>{self.markup_escape(str(f))}</tt>" for f in files)
+        self._confirm("Delete config and log files?",
+                      f"The following files will be deleted:\n{listing}\n\n"
+                      "Pinned services and registered scripts will be lost.",
+                      "_Delete", self._clear_config,
+                      lambda: self.set_status("Clear cancelled by user."))
+
+    def _clear_config(self) -> None:
+        self.services.delete_config()
+        self.scripts.delete_config()
+        self.audit.delete()
+        self.scripts.load()
+        self._populate_scripts()
+        self.set_status("Re-initializing defaults…", busy=True)
+
+        def after() -> None:
+            self.audit.log("CLEAR", "CONFIG_AND_LOGS", "SUCCESS", "Deleted config and logs, reset to defaults")
+            self.set_status("Config and log files deleted. Defaults re-initialized.", "success")
+
+        self.refresh_services(reload_units=True, then=after)
+
+    def confirm_close(self, on_confirmed: Callable[[], None]) -> None:
+        """Before quitting: confirm, terminate and log any running scripts, then call ``on_confirmed``.
+
+        Without running scripts ``on_confirmed`` is called right away; while
+        the question is open, further calls do nothing.
+        """
+        running = self.running_scripts()
+        if not running:
+            on_confirmed()
+            return
+        if self._confirming_close:
+            return
+        self._confirming_close = True
+        names = ", ".join(f"<b>{self.markup_escape(r.script.name)}</b>" for r in running)
+
+        def stop_all() -> None:
+            self._confirming_close = False
+            for runner in self.running_scripts():  # as they are now, after the question
+                runner.terminate()
+            on_confirmed()
+
+        def keep() -> None:
+            self._confirming_close = False
+
+        self._confirm("Scripts are still running", f"Quitting terminates {names}.",
+                      "_Stop and Quit", stop_all, keep)
+
     # -- scripts ----------------------------------------------------------
     def selected_script(self) -> Script | None:
         name = self.selected_script_name()
@@ -184,6 +277,24 @@ class MainWindowLogic:
         script = self.selected_script()
         if script is not None:
             self._edit_script(script)
+
+    def on_script_remove(self) -> None:
+        script = self.selected_script()
+        if script is None:
+            return
+        self._confirm(f"Remove “{script.name}”?",
+                      "The script is only removed from the list; the file "
+                      f"<tt>{self.markup_escape(script.path)}</tt> is kept.",
+                      "_Remove", lambda: self._remove_script(script))
+
+    def _remove_script(self, script: Script) -> None:
+        try:
+            msg = self.scripts.remove(script.name)
+        except OSError as exc:
+            self.set_status(f"Error: cannot save {self.scripts.config_file}: {exc}", "error")
+            return
+        self._populate_scripts()
+        self.set_status(msg)
 
     def _save_edited_script(self, script: Script | None, result: tuple[str, str] | None) -> None:
         """Store what the Add (``script`` None) / Edit dialog returned; None: cancelled."""
