@@ -6,7 +6,6 @@ import codecs
 import fcntl
 import html
 import os
-import signal
 import struct
 import subprocess
 import termios
@@ -15,10 +14,10 @@ from pathlib import Path
 from typing import Callable
 
 from ..scripts import (ElevationError, Script, ScriptStore, build_run_argv,
-                       invalid_entry_reason, normalize_path)
+                       invalid_entry_reason, normalize_path, terminate_process_group)
 from ..termtext import TerminalText
 from ..uicommon import (FOLLOW_SECONDS, STATUS_COLORS, TERMINATED_NOTE, classify_log_line,
-                        exit_code_from_returncode)
+                        exit_code_from_returncode, script_edit_hints, script_result_banner)
 from .compat import QtCore, QtGui, QtWidgets, Qt, Signal, enum_value
 from .theme import icon
 
@@ -326,20 +325,8 @@ class ScriptEditDialog(QtWidgets.QDialog):
 
     def _validate(self, *_a) -> None:
         name, path = self._values()
-        ok = bool(name and path)
-        notes: list[str] = []
-        reason = invalid_entry_reason(name, path)
-        if reason:
-            notes.append(f"⚠ {esc(reason)}")
-            ok = False
-        existing = self.store.find(name) if name else None
-        if existing and (self.original is None or existing.name != self.original.name):
-            notes.append(f"A script named “{esc(name)}” exists — its path will be replaced.")
-        if path:
-            if not os.path.isfile(path):
-                notes.append(f"⚠ File does not exist: <tt>{esc(path)}</tt>")
-            elif path != self.path_entry.text().strip():
-                notes.append(f"Resolved to <tt>{esc(path)}</tt>")
+        ok, notes = script_edit_hints(self.store, self.original, name, path,
+                                      self.path_entry.text().strip(), esc)
         self.ok_btn.setEnabled(ok)
         self.hint.setText("<br>".join(notes))
         self.hint.setVisible(bool(notes))
@@ -752,35 +739,15 @@ class ScriptRunDialog(QtWidgets.QDialog):
             note = TERMINATED_NOTE  # killed by Stop: not a script failure
         self._set_running(False)
         self._update_header("Finished")
-        if note == TERMINATED_NOTE:
-            self._show_result("Script was terminated.", "warning")
-        elif note:
-            self._show_result(f"Error: {note}", "error")
-        elif code == 0:
-            self._show_result("Script finished (exit 0).", "info")
-        else:
-            self._show_result(f"Script exited with code {code}.", "warning")
+        self._show_result(*script_result_banner(code, note))
         self.on_finished(self.script, code, note, self.as_admin)
-
-    @staticmethod
-    def _kill(pid: int) -> bool:
-        """SIGTERM the child's process group; False if it could not be signalled."""
-        try:
-            os.killpg(pid, signal.SIGTERM)  # child is a session leader
-            return True
-        except OSError:
-            try:
-                os.kill(pid, signal.SIGTERM)
-                return True
-            except OSError:
-                return False
 
     def stop(self) -> None:
         if not self.running:
             return
         self._stop_requested = True
         pid = self.terminal.pid
-        if pid is not None and not self._kill(pid):
+        if pid is not None and not terminate_process_group(pid):
             # sudo runs as root, so a normal user may not signal it (EPERM).  Type
             # Ctrl+C instead: sudo relays SIGINT to the script, and it also
             # cancels a pending password prompt.

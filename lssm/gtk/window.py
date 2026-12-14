@@ -15,10 +15,12 @@ from .. import fsutil  # noqa: E402
 from ..config import Options  # noqa: E402
 from ..prefs import PrefsStore  # noqa: E402
 from ..scripts import Script, ScriptStore  # noqa: E402
-from ..services import (ServiceStore, list_unit_files, merge_names,  # noqa: E402
-                        past_tense, query_services)
-from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, TERMINATED_NOTE,  # noqa: E402
-                        UNIT_COLORS, active_color)
+from ..services import ServiceStore, list_unit_files, merge_names, query_services  # noqa: E402
+from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR,  # noqa: E402
+                        CONFIRMED_SERVICE_ACTIONS, UNIT_COLORS, active_color,
+                        script_result_status, scripts_count_text, service_action_cancelled,
+                        service_action_question, service_action_result, service_action_running,
+                        services_count_text)
 from . import dialogs  # noqa: E402
 
 STATUS_ICONS = {
@@ -131,7 +133,6 @@ class MainWindow(Gtk.ApplicationWindow):
         self._loaded = False
         self._auto_refresh_id = 0
         self._visible_services: tuple[list[str], list[str]] = ([], [])
-        self._pinned_count = 0
         self._close_confirmed = False
         self._confirming_close = False
         # Bound cells per list, each with the function that re-fills it.
@@ -711,13 +712,10 @@ class MainWindow(Gtk.ApplicationWindow):
 
     def _update_counts(self) -> None:
         if self.current_view == "services":
-            pinned = self._pinned_count
-            total = len(self._visible_services[0]) + len(self._visible_services[1])
-            text = f"{total} services · {pinned} pinned"
+            pinned, system = self._visible_services
+            text = services_count_text(len(pinned) + len(system), len(pinned), self.query)
         else:
-            text = f"{self.scr_store.get_n_items()} of {len(self.scripts.scripts)} scripts"
-        if self.query:
-            text += f" · filter “{self.query}”"
+            text = scripts_count_text(self.scr_store.get_n_items(), len(self.scripts.scripts), self.query)
         self.counts_label.set_text(text)
 
     # ------------------------------------------------------------------
@@ -788,7 +786,6 @@ class MainWindow(Gtk.ApplicationWindow):
         if (pinned, system) != self._visible_services:
             selected = self.selected_service()
             self._visible_services = (pinned, system)
-            self._pinned_count = len(pinned)
             rows = [ListRow(name) for name in pinned]
             if pinned and system:
                 rows.append(ListRow("", separator=True))
@@ -1115,13 +1112,11 @@ class MainWindow(Gtk.ApplicationWindow):
         name = self.selected_service()
         if not name or name in self.busy:
             return
-        if action in ("stop", "disable"):
-            what = "stop the service" if action == "stop" else "disable start at boot for"
-            dialogs.confirm(self, f"{action.capitalize()} “{name}”?",
-                            f"Are you sure you want to {what} <b>{GLib.markup_escape_text(name)}</b>?",
-                            f"_{action.capitalize()}",
+        if action in CONFIRMED_SERVICE_ACTIONS:
+            title, body, accept = service_action_question(action, name, GLib.markup_escape_text)
+            dialogs.confirm(self, title, body, accept,
                             lambda: self._run_svc_action(name, action),
-                            lambda: self.set_status(f"Action cancelled: '{action}' on '{name}'."))
+                            lambda: self.set_status(service_action_cancelled(action, name)))
         else:
             self._run_svc_action(name, action)
 
@@ -1131,19 +1126,11 @@ class MainWindow(Gtk.ApplicationWindow):
         self.busy.add(name)
         self._update_actions()
         self._refresh_cells(self.svc_view)
-        self.set_status(f"Running systemctl {action} {name}…", busy=True)
+        self.set_status(service_action_running(action, name), busy=True)
 
         def done(result, error) -> None:
             self.busy.discard(name)
-            if error:
-                self.set_status(f"Error: Failed to {action} '{name}': {error}", "error")
-            elif result.ok:
-                self.set_status(f"Success: '{name}' {past_tense(action)}.", "success")
-            elif result.cancelled:
-                self.set_status(f"Action cancelled: '{action}' on '{name}' (authentication dismissed).",
-                                "warning")
-            else:
-                self.set_status(f"Error: Failed to {action} '{name}': {result.message}", "error")
+            self.set_status(*service_action_result(action, name, result, error))
             self.refresh_services()
 
         dialogs.run_in_thread(lambda: self.services.execute(name, action), done)
@@ -1277,14 +1264,7 @@ class MainWindow(Gtk.ApplicationWindow):
     def _on_script_finished(self, script: Script, code: int | None, note: str,
                             as_admin: bool = False) -> None:
         self.scripts.log_run(script.name, code, note, as_admin)
-        if note == TERMINATED_NOTE:
-            self.set_status(f"Script '{script.name}' was terminated.", "warning")
-        elif note:
-            self.set_status(f"Error: script '{script.name}': {note}", "error")
-        elif code == 0:
-            self.set_status(f"Success: script '{script.name}' finished (exit 0).", "success")
-        else:
-            self.set_status(f"Script '{script.name}' exited with code {code}.", "warning")
+        self.set_status(*script_result_status(script.name, code, note))
 
     def on_script_add(self) -> None:
         self._edit_script(None)

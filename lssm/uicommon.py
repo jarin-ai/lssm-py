@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import re
+from typing import Callable
 
-from .services import TRANSITIONAL_STATES
+from .scripts import Script, ScriptStore, invalid_entry_reason
+from .services import TRANSITIONAL_STATES, ActionResult, past_tense
 from .toolkits import INSTALL_HINTS, label
 
 AUTO_REFRESH_SECONDS = 5
@@ -110,3 +113,111 @@ def toolkit_change_message(selected: str, running: str, available: bool) -> tupl
         return (f"{label(selected)} is not installed ({INSTALL_HINTS[selected]}); "
                 f"{label(running)} stays in use until it is.", "warning")
     return f"Toolkit set to {label(selected)}. Restart the application to switch.", "info"
+
+
+# ---------------------------------------------------------------------------
+# Messages shared by both frontends.  Each returns (text, kind); kind is one
+# of "info", "success", "warning" or "error".
+# ---------------------------------------------------------------------------
+
+def script_result_banner(code: int | None, note: str = "") -> tuple[str, str]:
+    """Result banner of the run window once a script has finished (never "success")."""
+    if note == TERMINATED_NOTE:
+        return "Script was terminated.", "warning"
+    if note:
+        return f"Error: {note}", "error"
+    if code == 0:
+        return "Script finished (exit 0).", "info"
+    return f"Script exited with code {code}.", "warning"
+
+
+def script_result_status(name: str, code: int | None, note: str = "") -> tuple[str, str]:
+    """Main window status after the script ``name`` has finished."""
+    if note == TERMINATED_NOTE:
+        return f"Script '{name}' was terminated.", "warning"
+    if note:
+        return f"Error: script '{name}': {note}", "error"
+    if code == 0:
+        return f"Success: script '{name}' finished (exit 0).", "success"
+    return f"Script '{name}' exited with code {code}.", "warning"
+
+
+# Service actions that ask before they run.
+CONFIRMED_SERVICE_ACTIONS = ("stop", "disable")
+
+
+def service_action_question(action: str, name: str, esc: Callable[[str], str]) -> tuple[str, str, str]:
+    """(title, body markup, accept label) asking before ``action`` on ``name``.
+
+    ``esc`` escapes text for the toolkit's markup.
+    """
+    what = "stop the service" if action == "stop" else "disable start at boot for"
+    return (f"{action.capitalize()} “{name}”?",
+            f"Are you sure you want to {what} <b>{esc(name)}</b>?",
+            f"_{action.capitalize()}")
+
+
+def service_action_cancelled(action: str, name: str) -> str:
+    """Status after the confirmation for ``action`` was declined."""
+    return f"Action cancelled: '{action}' on '{name}'."
+
+
+def service_action_running(action: str, name: str) -> str:
+    return f"Running systemctl {action} {name}…"
+
+
+def service_action_result(action: str, name: str, result: ActionResult | None,
+                          error: BaseException | None) -> tuple[str, str]:
+    """Status after ``systemctl action name``; ``error`` if it raised instead."""
+    if error is not None or result is None:
+        return f"Error: Failed to {action} '{name}': {error}", "error"
+    if result.ok:
+        return f"Success: '{name}' {past_tense(action)}.", "success"
+    if result.cancelled:
+        return f"Action cancelled: '{action}' on '{name}' (authentication dismissed).", "warning"
+    return f"Error: Failed to {action} '{name}': {result.message}", "error"
+
+
+# ---------------------------------------------------------------------------
+# Counts shown in the status bar
+# ---------------------------------------------------------------------------
+
+def _filter_suffix(query: str) -> str:
+    return f" · filter “{query}”" if query else ""
+
+
+def services_count_text(shown: int, pinned: int, query: str = "") -> str:
+    """``shown`` visible services, ``pinned`` of them pinned."""
+    return f"{shown} services · {pinned} pinned{_filter_suffix(query)}"
+
+
+def scripts_count_text(shown: int, total: int, query: str = "") -> str:
+    return f"{shown} of {total} scripts{_filter_suffix(query)}"
+
+
+# ---------------------------------------------------------------------------
+# Add / edit script dialog
+# ---------------------------------------------------------------------------
+
+def script_edit_hints(store: ScriptStore, original: Script | None, name: str, path: str,
+                      typed_path: str, esc: Callable[[str], str]) -> tuple[bool, list[str]]:
+    """Whether the dialog may save ``name``/``path``, and the notes to show under it.
+
+    ``path`` is the normalized form of ``typed_path``.  The notes are markup
+    lines; ``esc`` escapes text for the toolkit's markup.
+    """
+    ok = bool(name and path)
+    notes: list[str] = []
+    reason = invalid_entry_reason(name, path)
+    if reason:
+        notes.append(f"⚠ {esc(reason)}")
+        ok = False
+    existing = store.find(name) if name else None
+    if existing and (original is None or existing.name != original.name):
+        notes.append(f"A script named “{esc(name)}” exists — its path will be replaced.")
+    if path:
+        if not os.path.isfile(path):
+            notes.append(f"⚠ File does not exist: <tt>{esc(path)}</tt>")
+        elif path != typed_path:
+            notes.append(f"Resolved to <tt>{esc(path)}</tt>")
+    return ok, notes

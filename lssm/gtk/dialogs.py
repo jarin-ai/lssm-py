@@ -9,7 +9,6 @@ from __future__ import annotations
 import codecs
 import os
 import re
-import signal
 import subprocess
 import threading
 from pathlib import Path
@@ -30,9 +29,10 @@ except (ValueError, ImportError):
     HAVE_VTE = False
 
 from ..scripts import (ElevationError, Script, ScriptStore, build_run_argv,  # noqa: E402
-                       invalid_entry_reason, normalize_path)
+                       invalid_entry_reason, normalize_path, terminate_process_group)
 from ..uicommon import (FOLLOW_SECONDS, STATUS_COLORS, TERMINATED_NOTE,  # noqa: E402
-                        classify_log_line, exit_code_from_returncode)
+                        classify_log_line, exit_code_from_returncode, script_edit_hints,
+                        script_result_banner)
 
 
 def run_in_thread(work: Callable[[], object], done: Callable[[object, BaseException | None], None]) -> None:
@@ -345,20 +345,9 @@ class ScriptEditDialog:
 
     def _validate(self, *_a) -> None:
         name, path = self._values()
-        self.ok_btn.set_sensitive(bool(name and path))
-        notes: list[str] = []
-        reason = invalid_entry_reason(name, path)
-        if reason:
-            notes.append(f"⚠ {GLib.markup_escape_text(reason)}")
-            self.ok_btn.set_sensitive(False)
-        existing = self.store.find(name) if name else None
-        if existing and (self.original is None or existing.name != self.original.name):
-            notes.append(f"A script named “{GLib.markup_escape_text(name)}” exists — its path will be replaced.")
-        if path:
-            if not os.path.isfile(path):
-                notes.append(f"⚠ File does not exist: <tt>{GLib.markup_escape_text(path)}</tt>")
-            elif path != self.path_entry.get_text().strip():
-                notes.append(f"Resolved to <tt>{GLib.markup_escape_text(path)}</tt>")
+        ok, notes = script_edit_hints(self.store, self.original, name, path,
+                                      self.path_entry.get_text().strip(), GLib.markup_escape_text)
+        self.ok_btn.set_sensitive(ok)
         self.hint.set_markup("\n".join(notes))
         self.hint.set_visible(bool(notes))
 
@@ -426,6 +415,10 @@ def _exit_code(wait_status: int) -> int:
 # script printing without pause neither floods the main loop nor eats memory.
 _OUTPUT_BACKLOG = 262144
 _OUTPUT_MAX_LINES = 10000  # like the VTE scrollback
+
+# Message kinds of uicommon's messages -> result bar types.
+_MESSAGE_TYPES = {"info": Gtk.MessageType.INFO, "warning": Gtk.MessageType.WARNING,
+                  "error": Gtk.MessageType.ERROR}
 
 
 class ScriptRunDialog:
@@ -530,17 +523,17 @@ class ScriptRunDialog:
         self.as_admin = as_admin
         self.titles.set_subtitle(script.path)
 
-    def _show_result(self, text: str, kind: Gtk.MessageType) -> None:
+    def _show_result(self, text: str, kind: str) -> None:
+        """Show the result bar; ``kind`` is "info", "warning" or "error"."""
         self.result_label.set_text(text)
-        self.result_bar.set_message_type(kind)
+        self.result_bar.set_message_type(_MESSAGE_TYPES[kind])
         self.result_bar.set_visible(True)
 
     def start(self) -> None:
         if self.running:
             return
         if self.is_running is not None and self.is_running(self.script.path):
-            self._show_result("This script is already running in another window.",
-                              Gtk.MessageType.WARNING)
+            self._show_result("This script is already running in another window.", "warning")
             return
         self._stop_requested = False
         if not os.path.isfile(self.script.path):
@@ -580,7 +573,7 @@ class ScriptRunDialog:
         """The script could not be started; ``note`` is logged, ``message`` shown."""
         self._set_running(False)
         self._set_title("Not started")
-        self._show_result(f"Error: {message or note}", Gtk.MessageType.ERROR)
+        self._show_result(f"Error: {message or note}", "error")
         self.on_finished(self.script, None, note, self.as_admin)
 
     def _on_spawned(self, _terminal, pid: int, error, *_user) -> None:
@@ -645,32 +638,12 @@ class ScriptRunDialog:
         self._proc = None
         self._set_running(False)
         self._set_title("Finished")
-        if note == TERMINATED_NOTE:
-            self._show_result("Script was terminated.", Gtk.MessageType.WARNING)
-        elif note:
-            self._show_result(f"Error: {note}", Gtk.MessageType.ERROR)
-        elif code == 0:
-            self._show_result("Script finished (exit 0).", Gtk.MessageType.INFO)
-        else:
-            self._show_result(f"Script exited with code {code}.", Gtk.MessageType.WARNING)
+        self._show_result(*script_result_banner(code, note))
         self.on_finished(self.script, code, note, self.as_admin)
         return False
 
-    @staticmethod
-    def _kill(pid: int) -> bool:
-        """SIGTERM the child's process group; False if it could not be signalled."""
-        try:
-            os.killpg(pid, signal.SIGTERM)  # child is a session leader
-            return True
-        except OSError:
-            try:
-                os.kill(pid, signal.SIGTERM)
-                return True
-            except OSError:
-                return False
-
     def _signal_stop(self, pid: int) -> None:
-        if self._kill(pid) or self.terminal is None:
+        if terminate_process_group(pid) or self.terminal is None:
             return
         # sudo runs as root, so a normal user may not signal it (EPERM).  Type
         # Ctrl+C into the terminal instead: sudo relays SIGINT to the script,

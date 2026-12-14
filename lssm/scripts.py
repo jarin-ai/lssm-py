@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,6 +40,23 @@ def normalize_path(path: str, home: Path) -> str:
         return os.path.realpath(path)
     except (OSError, ValueError):
         return path
+
+
+def terminate_process_group(pid: int) -> bool:
+    """SIGTERM a script started as a session leader, with its process group.
+
+    Falls back to the process alone; returns False if it could not be
+    signalled at all (e.g. ``sudo`` running as root: EPERM).
+    """
+    try:
+        os.killpg(pid, signal.SIGTERM)
+        return True
+    except OSError:
+        try:
+            os.kill(pid, signal.SIGTERM)
+            return True
+        except OSError:
+            return False
 
 
 class ElevationError(RuntimeError):

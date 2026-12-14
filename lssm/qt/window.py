@@ -9,12 +9,14 @@ from ..audit import AuditLog
 from ..config import Options
 from ..prefs import THEMES, PrefsStore
 from ..scripts import Script, ScriptStore
-from ..services import (ServiceStore, journal, list_unit_files, merge_names, past_tense,
-                        query_services, status)
+from ..services import (ServiceStore, journal, list_unit_files, merge_names, query_services,
+                        status)
 from ..toolkits import TOOLKIT_QT, TOOLKITS, is_available, label
-from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, SHORTCUTS, STATUS_COLORS,
-                        TERMINATED_NOTE, UNIT_COLORS, accel_label, active_color,
-                        toolkit_change_message)
+from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, CONFIRMED_SERVICE_ACTIONS,
+                        SHORTCUTS, STATUS_COLORS, UNIT_COLORS, accel_label, active_color,
+                        script_result_status, scripts_count_text, service_action_cancelled,
+                        service_action_question, service_action_result, service_action_running,
+                        services_count_text, toolkit_change_message)
 from . import dialogs
 from .compat import API, QT_VERSION, QtCore, QtGui, QtWidgets, Qt, enum_value
 from .dialogs import dim_color, esc
@@ -739,11 +741,9 @@ class MainWindow(QtWidgets.QMainWindow):
     def _update_counts(self) -> None:
         if self.current_view == "services":
             pinned, system = self._visible_services
-            text = f"{len(pinned) + len(system)} services · {len(pinned)} pinned"
+            text = services_count_text(len(pinned) + len(system), len(pinned), self.query)
         else:
-            text = f"{len(self.scr_model.rows)} of {len(self.scripts.scripts)} scripts"
-        if self.query:
-            text += f" · filter “{self.query}”"
+            text = scripts_count_text(len(self.scr_model.rows), len(self.scripts.scripts), self.query)
         self.counts_label.setText(text)
 
     # ------------------------------------------------------------------
@@ -1194,32 +1194,21 @@ class MainWindow(QtWidgets.QMainWindow):
         name = self.selected_service()
         if not name or name in self.busy:
             return
-        if action in ("stop", "disable"):
-            what = "stop the service" if action == "stop" else "disable start at boot for"
-            if not dialogs.confirm(self, f"{action.capitalize()} “{name}”?",
-                                   f"Are you sure you want to {what} <b>{esc(name)}</b>?",
-                                   f"_{action.capitalize()}"):
-                self.set_status(f"Action cancelled: '{action}' on '{name}'.")
+        if action in CONFIRMED_SERVICE_ACTIONS:
+            if not dialogs.confirm(self, *service_action_question(action, name, esc)):
+                self.set_status(service_action_cancelled(action, name))
                 return
 
         self.busy.add(name)
         self._update_actions()
         self.svc_model.refresh()
-        self.set_status(f"Running systemctl {action} {name}…", busy=True)
+        self.set_status(service_action_running(action, name), busy=True)
 
         def done(result, error) -> None:
             self.busy.discard(name)
             if self._closing:
                 return
-            if error:
-                self.set_status(f"Error: Failed to {action} '{name}': {error}", "error")
-            elif result.ok:
-                self.set_status(f"Success: '{name}' {past_tense(action)}.", "success")
-            elif result.cancelled:
-                self.set_status(f"Action cancelled: '{action}' on '{name}' (authentication dismissed).",
-                                "warning")
-            else:
-                self.set_status(f"Error: Failed to {action} '{name}': {result.message}", "error")
+            self.set_status(*service_action_result(action, name, result, error))
             self.refresh_services()
 
         dialogs.run_in_thread(lambda: self.services.execute(name, action), done)
@@ -1333,14 +1322,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.scripts.log_run(script.name, code, note, as_admin)
         if self._closing:
             return
-        if note == TERMINATED_NOTE:
-            self.set_status(f"Script '{script.name}' was terminated.", "warning")
-        elif note:
-            self.set_status(f"Error: script '{script.name}': {note}", "error")
-        elif code == 0:
-            self.set_status(f"Success: script '{script.name}' finished (exit 0).", "success")
-        else:
-            self.set_status(f"Script '{script.name}' exited with code {code}.", "warning")
+        self.set_status(*script_result_status(script.name, code, note))
 
     def on_script_add(self) -> None:
         self._edit_script(None)

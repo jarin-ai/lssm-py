@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import html
+import os
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -12,11 +15,15 @@ from lssm import __main__ as entry
 from lssm import fsutil, prefs, services, toolkits
 from lssm.audit import AuditLog
 from lssm.config import parse_args, resolve_paths
-from lssm.scripts import (ElevationError, ScriptStore, build_run_argv, invalid_entry_reason,
-                          invalid_name_reason, invalid_path_reason, normalize_path, parse_scripts)
-from lssm.services import ServiceStore, parse_show_output, past_tense
+from lssm.scripts import (ElevationError, Script, ScriptStore, build_run_argv, invalid_entry_reason,
+                          invalid_name_reason, invalid_path_reason, normalize_path, parse_scripts,
+                          terminate_process_group)
+from lssm.services import ActionResult, ServiceStore, parse_show_output, past_tense
 from lssm.termtext import TerminalText
-from lssm.uicommon import accel_label, classify_log_line, toolkit_change_message
+from lssm.uicommon import (TERMINATED_NOTE, accel_label, classify_log_line, script_edit_hints,
+                           script_result_banner, script_result_status, scripts_count_text,
+                           service_action_cancelled, service_action_question, service_action_result,
+                           service_action_running, services_count_text, toolkit_change_message)
 
 
 def completed(stdout: str = "", stderr: str = "", rc: int = 0) -> subprocess.CompletedProcess:
@@ -271,6 +278,36 @@ class ScriptTests(TmpDirTest):
         lines = self.log_lines()
         self.assertIn('RESULT="SUCCESS" DETAILS="exit code 0 (as root via sudo)"', lines[0])
         self.assertIn('RESULT="FAILURE" DETAILS="sudo is not installed (as root via sudo)"', lines[1])
+
+
+class TerminateTests(unittest.TestCase):
+    def test_kills_the_whole_process_group(self) -> None:
+        # The shell (session leader) starts a grandchild; both must get SIGTERM.
+        proc = subprocess.Popen(["sh", "-c", "sleep 30 & echo $!; wait"], stdout=subprocess.PIPE,
+                                start_new_session=True, text=True)
+        grandchild = int(proc.stdout.readline())
+        self.assertTrue(terminate_process_group(proc.pid))
+        self.assertEqual(proc.wait(timeout=5), -signal.SIGTERM)
+        proc.stdout.close()
+        for _ in range(50):  # the grandchild is reparented; wait until it is gone
+            try:
+                os.kill(grandchild, 0)
+            except ProcessLookupError:
+                break
+            subprocess.run(["sleep", "0.05"])
+        else:
+            os.kill(grandchild, signal.SIGKILL)
+            self.fail("grandchild survived")
+
+    def test_falls_back_to_the_process_alone(self) -> None:
+        with mock.patch("os.killpg", side_effect=PermissionError), mock.patch("os.kill") as kill:
+            self.assertTrue(terminate_process_group(42))
+        kill.assert_called_once_with(42, signal.SIGTERM)
+
+    def test_reports_failure(self) -> None:
+        with mock.patch("os.killpg", side_effect=PermissionError), \
+                mock.patch("os.kill", side_effect=PermissionError):
+            self.assertFalse(terminate_process_group(42))
 
 
 class RunArgvTests(unittest.TestCase):
@@ -565,6 +602,68 @@ class UiCommonTests(unittest.TestCase):
         self.assertEqual(accel_label("f slash <Ctrl>f"), "F, /, Ctrl+F")
         self.assertEqual(accel_label("<Ctrl>Return"), "Ctrl+Enter")
         self.assertEqual(accel_label("Menu <Shift>F10"), "Menu, Shift+F10")
+
+
+class MessageTests(TmpDirTest):
+    def test_script_result_banner(self) -> None:
+        self.assertEqual(script_result_banner(None, TERMINATED_NOTE), ("Script was terminated.", "warning"))
+        self.assertEqual(script_result_banner(None, "sudo is not installed"),
+                         ("Error: sudo is not installed", "error"))
+        self.assertEqual(script_result_banner(0), ("Script finished (exit 0).", "info"))
+        self.assertEqual(script_result_banner(3), ("Script exited with code 3.", "warning"))
+
+    def test_script_result_status(self) -> None:
+        self.assertEqual(script_result_status("b", None, TERMINATED_NOTE),
+                         ("Script 'b' was terminated.", "warning"))
+        self.assertEqual(script_result_status("b", None, "file not found"),
+                         ("Error: script 'b': file not found", "error"))
+        self.assertEqual(script_result_status("b", 0), ("Success: script 'b' finished (exit 0).", "success"))
+        self.assertEqual(script_result_status("b", 130), ("Script 'b' exited with code 130.", "warning"))
+
+    def test_service_action_messages(self) -> None:
+        self.assertEqual(service_action_question("stop", "a<b", html.escape),
+                         ("Stop “a<b”?", "Are you sure you want to stop the service <b>a&lt;b</b>?", "_Stop"))
+        self.assertEqual(service_action_question("disable", "cron", html.escape)[1],
+                         "Are you sure you want to disable start at boot for <b>cron</b>?")
+        self.assertEqual(service_action_cancelled("stop", "cron"), "Action cancelled: 'stop' on 'cron'.")
+        self.assertEqual(service_action_running("restart", "cron"), "Running systemctl restart cron…")
+        result = service_action_result
+        self.assertEqual(result("stop", "cron", ActionResult(True, ""), None),
+                         ("Success: 'cron' stopped.", "success"))
+        self.assertEqual(result("start", "cron", ActionResult(False, "authentication dismissed", True), None),
+                         ("Action cancelled: 'start' on 'cron' (authentication dismissed).", "warning"))
+        self.assertEqual(result("start", "cron", ActionResult(False, "Unit not found."), None),
+                         ("Error: Failed to start 'cron': Unit not found.", "error"))
+        self.assertEqual(result("start", "cron", None, OSError("boom")),
+                         ("Error: Failed to start 'cron': boom", "error"))
+
+    def test_count_texts(self) -> None:
+        self.assertEqual(services_count_text(120, 3), "120 services · 3 pinned")
+        self.assertEqual(services_count_text(2, 1, "ssh"), "2 services · 1 pinned · filter “ssh”")
+        self.assertEqual(scripts_count_text(1, 4, "back"), "1 of 4 scripts · filter “back”")
+        self.assertEqual(scripts_count_text(4, 4), "4 of 4 scripts")
+
+    def test_script_edit_hints(self) -> None:
+        store = ScriptStore(self.tmp / "scripts.conf", self.audit)
+        existing = self.tmp / "b.sh"
+        existing.write_text("")
+        store.scripts = [Script("backup", str(existing))]
+        esc = html.escape
+
+        def hints(name, path, typed=None, original=None):
+            return script_edit_hints(store, original, name, path, path if typed is None else typed, esc)
+
+        self.assertEqual(hints("new", str(existing)), (True, []))
+        self.assertEqual(hints("", str(existing)), (False, []))
+        self.assertEqual(hints("a=b", str(existing)), (False, ["⚠ The name must not contain “=”."]))
+        self.assertEqual(hints("backup", str(existing)),
+                         (True, ["A script named “backup” exists — its path will be replaced."]))
+        self.assertEqual(hints("backup", str(existing), original=store.scripts[0]), (True, []))
+        self.assertEqual(hints("x", str(existing), typed="~/b.sh"),
+                         (True, [f"Resolved to <tt>{esc(str(existing))}</tt>"]))
+        missing = str(self.tmp / "<missing>.sh")
+        self.assertEqual(hints("x", missing),
+                         (True, [f"⚠ File does not exist: <tt>{esc(missing)}</tt>"]))
 
 
 class TerminalTextTests(unittest.TestCase):
