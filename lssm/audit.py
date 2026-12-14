@@ -8,6 +8,12 @@ from pathlib import Path
 from . import fsutil
 
 
+def _quote(value: str) -> str:
+    """Escape a field so it stays inside its ``"..."`` on one log line."""
+    return (str(value).replace("\\", "\\\\").replace('"', '\\"')
+            .replace("\n", "\\n").replace("\r", "\\r"))
+
+
 class AuditLog:
     def __init__(self, log_file: Path, enabled: bool = True) -> None:
         self.log_file = log_file
@@ -17,8 +23,8 @@ class AuditLog:
         if not self.enabled:
             return
         stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-        line = (f'[{stamp}] ACTION="{action}" TARGET="{target}" '
-                f'RESULT="{result}" DETAILS="{details}"\n')
+        line = (f'[{stamp}] ACTION="{_quote(action)}" TARGET="{_quote(target)}" '
+                f'RESULT="{_quote(result)}" DETAILS="{_quote(details)}"\n')
         try:
             fsutil.append_text(self.log_file, line)
         except OSError:

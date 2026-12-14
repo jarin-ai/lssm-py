@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Callable
 
 from ..scripts import (ElevationError, Script, ScriptStore, build_run_argv,
-                       invalid_name_reason, normalize_path)
+                       invalid_entry_reason, normalize_path)
 from ..termtext import TerminalText
 from ..uicommon import (FOLLOW_SECONDS, STATUS_COLORS, TERMINATED_NOTE, classify_log_line,
                         exit_code_from_returncode)
@@ -328,7 +328,7 @@ class ScriptEditDialog(QtWidgets.QDialog):
         name, path = self._values()
         ok = bool(name and path)
         notes: list[str] = []
-        reason = invalid_name_reason(name)
+        reason = invalid_entry_reason(name, path)
         if reason:
             notes.append(f"⚠ {esc(reason)}")
             ok = False
@@ -359,7 +359,7 @@ class ScriptEditDialog(QtWidgets.QDialog):
         if self.exec() != enum_value(QtWidgets.QDialog.DialogCode.Accepted):
             return None
         name, path = self._values()
-        if name and path and invalid_name_reason(name) is None:
+        if name and path and invalid_entry_reason(name, path) is None:
             return name, path
         return None
 
@@ -377,6 +377,15 @@ def _key_sequences() -> dict[int, bytes]:
         k.Key_Delete: b"\x1b[3~", k.Key_PageUp: b"\x1b[5~", k.Key_PageDown: b"\x1b[6~",
     }
     return {enum_value(key): seq for key, seq in table.items()}
+
+
+# Output is read and shown in bounded steps so that a script printing without
+# pause cannot starve the event loop: at most _READ_BUDGET bytes per wake-up,
+# shown in batches (when _READ_BUDGET characters are waiting, or _FLUSH_MS
+# after the first one).  A writer faster than that blocks, as in a terminal.
+_READ_CHUNK = 16384
+_READ_BUDGET = 65536
+_FLUSH_MS = 40
 
 
 class PtyTerminal(QtWidgets.QPlainTextEdit):
@@ -407,6 +416,12 @@ class PtyTerminal(QtWidgets.QPlainTextEdit):
         self._poll = QtCore.QTimer(self)
         self._poll.setInterval(100)
         self._poll.timeout.connect(self._check_exit)
+        self._pending: list[str] = []
+        self._pending_len = 0
+        self._flush_timer = QtCore.QTimer(self)
+        self._flush_timer.setSingleShot(True)
+        self._flush_timer.setInterval(_FLUSH_MS)
+        self._flush_timer.timeout.connect(self._flush)
 
     # -- process ------------------------------------------------------------
     @property
@@ -418,6 +433,7 @@ class PtyTerminal(QtWidgets.QPlainTextEdit):
         self.clear()
         self._text = TerminalText()
         self._decoder.reset()
+        self._drop_pending()
         master, slave = os.openpty()
         self._fd = master
         self._update_winsize()
@@ -454,29 +470,35 @@ class PtyTerminal(QtWidgets.QPlainTextEdit):
         """Type Ctrl+C, as a user would (works for root-owned ``sudo`` children too)."""
         self.write(b"\x03")
 
-    def _read_available(self) -> bool:
-        """Read what is buffered; False once the pty reached end of file."""
-        while self._fd is not None:
+    def _read_available(self, budget: int = _READ_BUDGET) -> bool:
+        """Read buffered output, at most ``budget`` bytes; False once at end of file."""
+        total = 0
+        while self._fd is not None and total < budget:
             try:
-                data = os.read(self._fd, 65536)
+                data = os.read(self._fd, _READ_CHUNK)
             except BlockingIOError:
                 return True
             except OSError:  # EIO: every slave fd is closed
                 return False
             if not data:
                 return False
-            self._show(self._decoder.decode(data))
-        return False
+            total += len(data)
+            self._queue(self._decoder.decode(data))
+        return self._fd is not None
 
     def _on_readable(self, *_a) -> None:
         if not self._read_available():
+            self._finish_output()
             self._close_master()
 
     def _check_exit(self) -> None:
         if self._proc is None or self._proc.poll() is None:
             return
         code = self._proc.returncode
-        self._read_available()  # output written just before exiting
+        # Output written just before exiting.  Bounded: a background child
+        # that inherited the pty may still be writing.
+        self._read_available(16 * _READ_BUDGET)
+        self._finish_output()
         self._close_master()
         self._proc = None
         self._poll.stop()
@@ -497,15 +519,40 @@ class PtyTerminal(QtWidgets.QPlainTextEdit):
     def shutdown(self) -> None:
         """Stop watching the process (the window is going away)."""
         self._poll.stop()
+        self._drop_pending()
         self._close_master()  # a child still running gets SIGHUP
         proc, self._proc = self._proc, None
         if proc is not None and proc.poll() is None:
             threading.Thread(target=proc.wait, daemon=True).start()  # reap it, no zombie
 
     # -- display ------------------------------------------------------------
-    def show_text(self, text: str) -> None:
-        """Append text that does not come from the program (notes)."""
-        self._show(text)
+    def _queue(self, text: str) -> None:
+        """Collect output; it is shown by :meth:`_flush`."""
+        if text:
+            self._pending.append(text)
+            self._pending_len += len(text)
+        if self._pending_len >= _READ_BUDGET:
+            self._flush()
+        elif self._pending and not self._flush_timer.isActive():
+            self._flush_timer.start()
+
+    def _flush(self) -> None:
+        self._flush_timer.stop()
+        if self._pending:
+            text = "".join(self._pending)
+            self._pending.clear()
+            self._pending_len = 0
+            self._show(text)
+
+    def _finish_output(self) -> None:
+        """End of output: show what is left, including an incomplete UTF-8 sequence."""
+        self._queue(self._decoder.decode(b"", final=True))
+        self._flush()
+
+    def _drop_pending(self) -> None:
+        self._flush_timer.stop()
+        self._pending.clear()
+        self._pending_len = 0
 
     def _show(self, text: str) -> None:
         before = self._text.line
@@ -675,10 +722,7 @@ class ScriptRunDialog(QtWidgets.QDialog):
             return
         self._stop_requested = False
         if not os.path.isfile(self.script.path):
-            self._set_running(False)
-            self.again_btn.setVisible(False)
-            self._show_result(f"Error: Script file not found: {self.script.path}", "error")
-            self.on_finished(self.script, None, "file not found", self.as_admin)
+            self._fail_before_start("file not found", f"Script file not found: {self.script.path}")
             return
         try:
             argv = build_run_argv(self.script.path, self.as_admin)
@@ -691,10 +735,11 @@ class ScriptRunDialog(QtWidgets.QDialog):
         if error is not None:
             self._finish(None, f"failed to start: {error}")
 
-    def _fail_before_start(self, note: str) -> None:
+    def _fail_before_start(self, note: str, message: str | None = None) -> None:
+        """The script could not be started; ``note`` is logged, ``message`` shown."""
         self._set_running(False)
         self._update_header("Not started")
-        self._show_result(f"Error: {note}", "error")
+        self._show_result(f"Error: {message or note}", "error")
         self.on_finished(self.script, None, note, self.as_admin)
 
     def _on_exited(self, code: int) -> None:

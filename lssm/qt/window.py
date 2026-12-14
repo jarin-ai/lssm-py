@@ -280,6 +280,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._initialized = False
         self._loaded = False
         self._closing = False
+        self._shortcuts_dlg: QtWidgets.QDialog | None = None
         self._visible_services: tuple[list[str], list[str]] = ([], [])
         self._dim_labels: list[tuple[QtWidgets.QLabel, float]] = []
         self._status_icons: dict[str, QtGui.QIcon] = {}
@@ -1105,7 +1106,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.refresh_services(reload_units=True, then=after)
 
     def show_shortcuts(self) -> None:
+        if self._shortcuts_dlg is not None:  # one window: pressing F1 again raises it
+            self._shortcuts_dlg.show()
+            self._shortcuts_dlg.raise_()
+            self._shortcuts_dlg.activateWindow()
+            return
         dlg = QtWidgets.QDialog(self)
+        self._shortcuts_dlg = dlg
+        dlg.destroyed.connect(self._on_shortcuts_destroyed)
         dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         dlg.setWindowTitle("Keyboard Shortcuts")
         dlg.resize(620, 640)
@@ -1124,6 +1132,9 @@ class MainWindow(QtWidgets.QMainWindow):
         layout.addWidget(browser)
         layout.addWidget(buttons)
         dlg.show()
+
+    def _on_shortcuts_destroyed(self, *_a) -> None:
+        self._shortcuts_dlg = None
 
     def show_about(self) -> None:
         paths = self.paths

@@ -12,8 +12,8 @@ from lssm import __main__ as entry
 from lssm import fsutil, prefs, services, toolkits
 from lssm.audit import AuditLog
 from lssm.config import parse_args, resolve_paths
-from lssm.scripts import (ElevationError, ScriptStore, build_run_argv, invalid_name_reason,
-                          normalize_path, parse_scripts)
+from lssm.scripts import (ElevationError, ScriptStore, build_run_argv, invalid_entry_reason,
+                          invalid_name_reason, invalid_path_reason, normalize_path, parse_scripts)
 from lssm.services import ServiceStore, parse_show_output, past_tense
 from lssm.termtext import TerminalText
 from lssm.uicommon import accel_label, classify_log_line, toolkit_change_message
@@ -67,6 +67,12 @@ class AuditTests(TmpDirTest):
         AuditLog(self.log_file, enabled=False).log("x", "y", "z")
         self.assertFalse(self.log_file.exists())
 
+    def test_fields_are_escaped(self) -> None:
+        self.audit.log("start", "cron", "FAILURE", 'Unit "cron" failed\nsee C:\\log')
+        lines = self.log_lines()
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].endswith(r'DETAILS="Unit \"cron\" failed\nsee C:\\log"'), lines[0])
+
 
 class ServiceParsingTests(unittest.TestCase):
     def test_parse_show_blocks(self) -> None:
@@ -100,6 +106,20 @@ class ServiceParsingTests(unittest.TestCase):
         self.assertAlmostEqual(info["cron"].mem_mb, 2.0)
         self.assertFalse(info["ssh"].is_enabled)
         self.assertEqual(info["ghost"].active, "unknown")
+
+    def test_query_services_alias(self) -> None:
+        # ``systemctl show syslog`` reports the unit it is an alias of.
+        show = ("Id=rsyslog.service\nNames=rsyslog.service syslog.service\nActiveState=active\n"
+                "UnitFileState=enabled\nDescription=System Logging Service\nMainPID=7\n")
+
+        def fake_run(cmd, timeout=60):
+            return completed(show if cmd[0] == "systemctl" else "    7  0.0  1024\n")
+
+        with mock.patch.object(services, "_run", side_effect=fake_run):
+            info = services.query_services(["syslog"])
+        self.assertEqual(info["syslog"].active, "active")
+        self.assertEqual(info["syslog"].description, "System Logging Service")
+        self.assertAlmostEqual(info["syslog"].mem_mb, 1.0)
 
     def test_past_tense(self) -> None:
         self.assertEqual(past_tense("stop"), "stopped")
@@ -184,8 +204,16 @@ class ScriptTests(TmpDirTest):
         parsed = parse_scripts("# c\n a = /p \nb:/q\nbad\n=x\nc=\n")
         self.assertEqual([(s.name, s.path) for s in parsed], [("a", "/p"), ("b", "/q")])
 
+    def test_parse_keeps_first_of_duplicate_names(self) -> None:
+        parsed = parse_scripts("a=/one.sh\nb=/b.sh\na=/two.sh\n")
+        self.assertEqual([(s.name, s.path) for s in parsed], [("a", "/one.sh"), ("b", "/b.sh")])
+
     def test_normalize_path(self) -> None:
         self.assertEqual(normalize_path("~/x/../y.sh", Path("/home/u")), "/home/u/y.sh")
+
+    def test_relative_path_is_relative_to_home(self) -> None:
+        with mock.patch("os.getcwd", return_value="/somewhere/else"):
+            self.assertEqual(normalize_path("bin/y.sh", Path("/home/u")), "/home/u/bin/y.sh")
 
     def test_add_update_rename_remove(self) -> None:
         store = ScriptStore(self.tmp / "scripts.conf", self.audit)
@@ -207,6 +235,18 @@ class ScriptTests(TmpDirTest):
         self.assertIsNone(invalid_name_reason("a#b"))
         self.assertIsNotNone(invalid_name_reason("a=b"))
         self.assertIsNotNone(invalid_name_reason("#nightly"))
+        self.assertIsNotNone(invalid_name_reason("a\nb"))
+        self.assertIsNotNone(invalid_name_reason("a\rb"))
+        self.assertIsNotNone(invalid_name_reason("a\u2028b"))
+        self.assertIsNotNone(invalid_name_reason("a\tb"))
+
+    def test_invalid_paths(self) -> None:
+        self.assertIsNone(invalid_path_reason("/opt/my script.sh"))
+        self.assertIsNone(invalid_path_reason("/opt/a\tb.sh"))
+        self.assertIsNotNone(invalid_path_reason("/opt/a\nb.sh"))
+        self.assertIsNotNone(invalid_path_reason("/opt/a\u2029b.sh"))
+        self.assertIsNotNone(invalid_entry_reason("ok", "/a\n/b"))
+        self.assertIsNone(invalid_entry_reason("ok", "/a/b"))
 
     def test_filter_by_name_or_path(self) -> None:
         store = ScriptStore(self.tmp / "scripts.conf", self.audit)
@@ -439,6 +479,36 @@ class ToolkitTests(TmpDirTest):
         self.assertEqual(self._main("qt", {"gtk"}), (0, ["qt", "gtk", "run:True"]))
         self.assertEqual(self._main("gtk", {"gtk"}, "--toolkit", "qt"), (1, ["qt"]))
         self.assertEqual(self._main("gtk", set()), (1, ["gtk", "qt"]))
+
+
+class AtomicWriteTests(TmpDirTest):
+    def test_replaces_content_and_keeps_mode(self) -> None:
+        target = self.tmp / "services.conf"
+        target.write_text("old\n")
+        target.chmod(0o600)
+        fsutil.write_text(target, "new\n")
+        self.assertEqual(target.read_text(), "new\n")
+        self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["services.conf"])
+
+    def test_writes_through_a_symlink(self) -> None:
+        real = self.tmp / "dotfiles" / "services.conf"
+        real.parent.mkdir()
+        real.write_text("old\n")
+        link = self.tmp / "services.conf"
+        link.symlink_to(real)
+        fsutil.write_text(link, "new\n")
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(real.read_text(), "new\n")
+
+    def test_failed_write_keeps_old_file(self) -> None:
+        target = self.tmp / "services.conf"
+        target.write_text("old\n")
+        with mock.patch("os.replace", side_effect=OSError("disk full")), \
+                self.assertRaises(OSError):
+            fsutil.write_text(target, "new\n")
+        self.assertEqual(target.read_text(), "old\n")
+        self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["services.conf"])
 
 
 class UiCommonTests(unittest.TestCase):

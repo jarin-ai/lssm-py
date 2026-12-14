@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import os
 import pwd
+import stat
+import tempfile
 from pathlib import Path
 
 
@@ -65,11 +67,61 @@ def ensure_dir(directory: Path) -> None:
         chown_to_user(created)
 
 
+def _umask() -> int:
+    """The process umask, read without changing it (``os.umask`` is not thread-safe)."""
+    try:
+        with open("/proc/self/status", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith("Umask:"):
+                    return int(line.split()[1], 8)
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0o022
+
+
 def write_text(path: Path, text: str) -> None:
-    """Create parent directories and write ``path``, keeping user ownership under sudo."""
-    ensure_dir(path.parent)
-    path.write_text(text, encoding="utf-8")
-    chown_to_user(path)
+    """Create parent directories and replace ``path`` atomically.
+
+    The text goes to a temporary file next to the target, which then replaces
+    it, so a crash or a full disk never leaves a truncated config behind.  A
+    symlinked config is written through (the link stays), and an existing
+    file keeps its mode and owner.  Files in the sudo user's home stay theirs.
+    """
+    target = Path(os.path.realpath(path))
+    ensure_dir(target.parent)
+    try:
+        old = os.stat(target)
+    except FileNotFoundError:
+        old = None
+    try:
+        fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    except PermissionError:
+        # The directory is not writable but the file may be: write it in place.
+        target.write_text(text, encoding="utf-8")
+        chown_to_user(target)
+        return
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if old is not None:
+            os.chmod(tmp, stat.S_IMODE(old.st_mode))
+            try:
+                os.chown(tmp, old.st_uid, old.st_gid)
+            except OSError:
+                pass
+        else:
+            os.chmod(tmp, 0o666 & ~_umask())  # what a plain open() would have created
+        os.replace(tmp, target)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    chown_to_user(target)
 
 
 def append_text(path: Path, text: str) -> None:

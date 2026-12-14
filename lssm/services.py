@@ -99,6 +99,16 @@ def parse_show_output(text: str) -> list[dict[str, str]]:
     return blocks
 
 
+def _apply_show_block(info: ServiceInfo, block: dict[str, str]) -> None:
+    info.active = block.get("ActiveState") or "inactive"
+    info.unit = block.get("UnitFileState") or "disabled"
+    info.description = block.get("Description") or "No description available"
+    try:
+        info.pid = int(block.get("MainPID") or 0)
+    except ValueError:
+        info.pid = 0
+
+
 def query_services(names: list[str]) -> dict[str, ServiceInfo]:
     """Batched ``systemctl show`` + ``ps`` metrics for the given services."""
     infos = {name: ServiceInfo(name) for name in names}
@@ -112,7 +122,7 @@ def query_services(names: list[str]) -> dict[str, ServiceInfo]:
 
     try:
         out = _run(["systemctl", "show", *names,
-                    "--property=Id,ActiveState,UnitFileState,Description,MainPID"]).stdout
+                    "--property=Id,Names,ActiveState,UnitFileState,Description,MainPID"]).stdout
     except (OSError, subprocess.SubprocessError):
         out = ""
 
@@ -120,17 +130,13 @@ def query_services(names: list[str]) -> dict[str, ServiceInfo]:
         unit_id = block.get("Id", "")
         if not unit_id:
             continue
-        svc = lookup.get(unit_id) or lookup.get(strip_service_suffix(unit_id))
-        if not svc:
-            continue
-        info = infos[svc]
-        info.active = block.get("ActiveState") or "inactive"
-        info.unit = block.get("UnitFileState") or "disabled"
-        info.description = block.get("Description") or "No description available"
-        try:
-            info.pid = int(block.get("MainPID") or 0)
-        except ValueError:
-            info.pid = 0
+        # An alias (e.g. ``syslog`` -> ``rsyslog.service``) reports the real unit
+        # as Id; it is listed in Names, so match the queried name through those.
+        candidates = [unit_id, *block.get("Names", "").split()]
+        matched = {svc for n in candidates
+                   for svc in (lookup.get(n), lookup.get(strip_service_suffix(n))) if svc}
+        for svc in matched:
+            _apply_show_block(infos[svc], block)
 
     pid_map: dict[int, list[str]] = {}
     for info in infos.values():

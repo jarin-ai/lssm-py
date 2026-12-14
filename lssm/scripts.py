@@ -25,10 +25,16 @@ class Script:
 
 
 def normalize_path(path: str, home: Path) -> str:
-    """Expand a leading ``~`` to the real user's home and resolve like ``realpath -m``."""
+    """Expand a leading ``~`` to the real user's home and resolve like ``realpath -m``.
+
+    Relative paths are taken relative to ``home``, not to the working
+    directory, which is arbitrary when the app is started from a menu.
+    """
     path = path.strip()
     if path == "~" or path.startswith("~/"):
         path = str(home) + path[1:]
+    elif path and not os.path.isabs(path):
+        path = os.path.join(str(home), path)
     try:
         return os.path.realpath(path)
     except (OSError, ValueError):
@@ -61,7 +67,9 @@ def build_run_argv(path: str, as_admin: bool = False, *,
 
 
 def parse_scripts(text: str) -> list[Script]:
+    """Parse ``name=path`` lines; a repeated name keeps its first entry only."""
     scripts: list[Script] = []
+    seen: set[str] = set()
     for line in text.splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
@@ -73,9 +81,19 @@ def parse_scripts(text: str) -> list[Script]:
         else:
             continue
         name, path = name.strip(), path.strip()
-        if name and path:
+        if name and path and name not in seen:
+            seen.add(name)
             scripts.append(Script(name, path))
     return scripts
+
+
+def _breaks_line(text: str) -> bool:
+    """True if ``text`` holds a character that ``str.splitlines`` splits on."""
+    return len(f"x{text}x".splitlines()) != 1
+
+
+def _has_control_chars(text: str) -> bool:
+    return _breaks_line(text) or any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in text)
 
 
 def invalid_name_reason(name: str) -> str | None:
@@ -84,7 +102,21 @@ def invalid_name_reason(name: str) -> str | None:
         return "The name must not contain \u201c=\u201d."
     if name.startswith("#"):
         return "The name must not start with \u201c#\u201d (it would be read as a comment)."
+    if _has_control_chars(name):
+        return "The name must not contain line breaks, tabs or other control characters."
     return None
+
+
+def invalid_path_reason(path: str) -> str | None:
+    """Why ``path`` cannot be stored in ``scripts.conf``, or None if it can."""
+    if _breaks_line(path):  # each entry is one line of scripts.conf
+        return "The path must not contain line breaks."
+    return None
+
+
+def invalid_entry_reason(name: str, path: str) -> str | None:
+    """First reason the ``name``/``path`` pair cannot be saved, or None."""
+    return invalid_name_reason(name) or invalid_path_reason(path)
 
 
 class ScriptStore:

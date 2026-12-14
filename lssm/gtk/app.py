@@ -77,6 +77,7 @@ class Application(Gtk.Application):
         self.window: MainWindow | None = None
         self.settings = PrefsStore(options.paths.prefs_file)
         self.theme: ThemeManager | None = None
+        self._shortcuts_window: Gtk.ShortcutsWindow | None = None
 
     def do_startup(self) -> None:
         Gtk.Application.do_startup(self)
@@ -147,7 +148,11 @@ class Application(Gtk.Application):
             self.settings.update(toolkit=toolkit)
 
     def _on_shortcuts(self, *_a) -> None:
-        build_shortcuts_window(self.window).present()
+        if self._shortcuts_window is None:  # one window: pressing F1 again raises it
+            window = build_shortcuts_window(self.window)
+            window.connect("destroy", lambda *_: setattr(self, "_shortcuts_window", None))
+            self._shortcuts_window = window
+        self._shortcuts_window.present()
 
     def _on_about(self, *_a) -> None:
         paths = self.options.paths

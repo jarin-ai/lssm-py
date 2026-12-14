@@ -6,6 +6,7 @@ callbacks once the user answers.
 
 from __future__ import annotations
 
+import codecs
 import os
 import signal
 import subprocess
@@ -28,7 +29,7 @@ except (ValueError, ImportError):
     HAVE_VTE = False
 
 from ..scripts import (ElevationError, Script, ScriptStore, build_run_argv,  # noqa: E402
-                       invalid_name_reason, normalize_path)
+                       invalid_entry_reason, normalize_path)
 from ..uicommon import (FOLLOW_SECONDS, STATUS_COLORS, TERMINATED_NOTE,  # noqa: E402
                         classify_log_line, exit_code_from_returncode)
 
@@ -197,16 +198,25 @@ class TextViewerDialog:
             return
         self.spinner.stop()
         text = str(error) if error else (text or "(no output)")
+        position = self.view.get_vadjustment().get_value()
         self.buffer.set_text(text)
         self._highlight()
         if self.scroll_to_end:
             GLib.idle_add(self._scroll_end)
+        else:  # a reload keeps the place the user scrolled to (as in the Qt viewer)
+            GLib.idle_add(self._scroll_to, position)
         if self._reload_pending:
             self.reload()
 
     def _scroll_end(self) -> bool:
         if not self._closed:
             self.view.scroll_to_iter(self.buffer.get_end_iter(), 0.0, False, 0.0, 1.0)
+        return False
+
+    def _scroll_to(self, position: float) -> bool:
+        if not self._closed:
+            adj = self.view.get_vadjustment()
+            adj.set_value(min(position, max(0.0, adj.get_upper() - adj.get_page_size())))
         return False
 
     def _highlight(self) -> None:
@@ -320,7 +330,7 @@ class ScriptEditDialog:
         name, path = self._values()
         self.ok_btn.set_sensitive(bool(name and path))
         notes: list[str] = []
-        reason = invalid_name_reason(name)
+        reason = invalid_entry_reason(name, path)
         if reason:
             notes.append(f"⚠ {GLib.markup_escape_text(reason)}")
             self.ok_btn.set_sensitive(False)
@@ -376,7 +386,7 @@ class ScriptEditDialog:
         result = None
         if response == Gtk.ResponseType.OK:
             name, path = self._values()
-            if name and path and invalid_name_reason(name) is None:
+            if name and path and invalid_entry_reason(name, path) is None:
                 result = (name, path)
         dialog.destroy()
         self.on_done(result)
@@ -392,6 +402,13 @@ def _exit_code(wait_status: int) -> int:
     except ValueError:
         return wait_status
     return 128 - code if code < 0 else code  # signals reported like bash (128+N)
+
+
+# Without VTE, output is read by a thread and shown by one pending main-loop
+# callback at a time.  The reader pauses once this much text is waiting, so a
+# script printing without pause neither floods the main loop nor eats memory.
+_OUTPUT_BACKLOG = 262144
+_OUTPUT_MAX_LINES = 10000  # like the VTE scrollback
 
 
 class ScriptRunDialog:
@@ -415,6 +432,12 @@ class ScriptRunDialog:
         self._stop_requested = False
         self._proc: subprocess.Popen | None = None
         self._closed = False
+        self._out_lock = threading.Lock()
+        self._out_pending: list[str] = []
+        self._out_len = 0
+        self._out_scheduled = False
+        self._out_room = threading.Event()  # set while the backlog has room
+        self._out_room.set()
         self._confirming_close = False
 
         self.dialog, header, self.titles = _header_window(
@@ -504,11 +527,7 @@ class ScriptRunDialog:
             return
         self._stop_requested = False
         if not os.path.isfile(self.script.path):
-            self._set_running(False)
-            self.again_btn.set_visible(False)
-            self._show_result(f"Error: Script file not found: {self.script.path}",
-                              Gtk.MessageType.ERROR)
-            self.on_finished(self.script, None, "file not found", self.as_admin)
+            self._fail_before_start("file not found", f"Script file not found: {self.script.path}")
             return
 
         try:
@@ -540,10 +559,11 @@ class ScriptRunDialog:
             self.pid = self._proc.pid
             threading.Thread(target=self._pump_output, args=(self._proc,), daemon=True).start()
 
-    def _fail_before_start(self, note: str) -> None:
+    def _fail_before_start(self, note: str, message: str | None = None) -> None:
+        """The script could not be started; ``note`` is logged, ``message`` shown."""
         self._set_running(False)
         self._set_title("Not started")
-        self._show_result(f"Error: {note}", Gtk.MessageType.ERROR)
+        self._show_result(f"Error: {message or note}", Gtk.MessageType.ERROR)
         self.on_finished(self.script, None, note, self.as_admin)
 
     def _on_spawned(self, _terminal, pid: int, error, *_user) -> None:
@@ -558,19 +578,46 @@ class ScriptRunDialog:
         self._finish(_exit_code(status))
 
     def _pump_output(self, proc: subprocess.Popen) -> None:
+        """Reader thread (no VTE): pass output to the main loop, then the exit code."""
         assert proc.stdout is not None
-        for chunk in iter(lambda: proc.stdout.read1(4096), b""):
-            text = chunk.decode("utf-8", errors="replace")
-            GLib.idle_add(self._append, text)
-        code = proc.wait()
-        GLib.idle_add(self._finish, exit_code_from_returncode(code))
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")
+        for chunk in iter(lambda: proc.stdout.read1(65536), b""):
+            self._post_output(decoder.decode(chunk))
+        self._post_output(decoder.decode(b"", final=True))
+        code = exit_code_from_returncode(proc.wait())
+        GLib.idle_add(lambda: self._flush_output() or self._finish(code))
 
-    def _append(self, text: str) -> bool:
-        if self._closed:  # window already closed
-            return False
-        self.buffer.insert(self.buffer.get_end_iter(), text)
-        self.text_view.scroll_to_iter(self.buffer.get_end_iter(), 0.0, False, 0.0, 1.0)
-        return False
+    def _post_output(self, text: str) -> None:
+        """Reader thread: queue ``text``; wait while too much is still unshown."""
+        if not text:
+            return
+        with self._out_lock:
+            self._out_pending.append(text)
+            self._out_len += len(text)
+            schedule, self._out_scheduled = not self._out_scheduled, True
+            if self._out_len >= _OUTPUT_BACKLOG:
+                self._out_room.clear()
+        if schedule:
+            GLib.idle_add(self._flush_output)
+        while not self._out_room.wait(0.25):
+            if self._closed:  # nobody will drain it any more
+                return
+
+    def _flush_output(self) -> bool:
+        with self._out_lock:
+            text = "".join(self._out_pending)
+            self._out_pending.clear()
+            self._out_len = 0
+            self._out_scheduled = False
+            self._out_room.set()
+        if text and not self._closed:
+            end = self.buffer.get_end_iter()
+            self.buffer.insert(end, text)
+            extra = self.buffer.get_line_count() - _OUTPUT_MAX_LINES
+            if extra > 0:
+                self.buffer.delete(self.buffer.get_start_iter(), _iter_at_line(self.buffer, extra))
+            self.text_view.scroll_to_iter(self.buffer.get_end_iter(), 0.0, False, 0.0, 1.0)
+        return GLib.SOURCE_REMOVE
 
     def _finish(self, code: int | None, note: str = "") -> bool:
         if not self.running:

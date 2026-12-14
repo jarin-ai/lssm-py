@@ -35,7 +35,7 @@ SHORTCUTS = [
         ("d", "Toggle resource columns (CPU / Memory / PID)"),
         ("p", "Focus the view switcher"),
         ("c", "Clear config and audit log (asks for confirmation)"),
-        ("h F1", "Keyboard shortcuts"),
+        ("h question F1 <Ctrl>question", "Keyboard shortcuts"),
         ("q <Ctrl>q", "Quit"),
     ]),
     ("Services", [

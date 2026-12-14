@@ -139,6 +139,7 @@ class ThemeManager(QtCore.QObject):
         style = app.style()
         self._system_style = style.name() if hasattr(style, "name") else style.objectName()
         self._system_palette = QtGui.QPalette(app.palette())
+        self._palette_stale = False  # the desktop scheme changed since it was sampled
         self._desktop_dark: bool | None = None  # gsettings answer, read lazily once
         hints = app.styleHints()
         if hasattr(hints, "colorSchemeChanged"):  # Qt 6.5+
@@ -153,6 +154,11 @@ class ThemeManager(QtCore.QObject):
         if self.mode == THEME_SYSTEM:
             if self._system_style:
                 self.app.setStyle(self._system_style)
+            if self._palette_stale:
+                # Sample the platform palette again, with the native style back in place.
+                self._palette_stale = False
+                self.app.setPalette(QtGui.QPalette())
+                self._system_palette = QtGui.QPalette(self.app.palette())
             palette = QtGui.QPalette(self._system_palette)
             if self.system_prefers_dark() and not is_dark(palette):
                 self.app.setStyle("Fusion")  # native styles may ignore a custom palette
@@ -178,8 +184,9 @@ class ThemeManager(QtCore.QObject):
         return self._desktop_dark
 
     def _on_scheme_changed(self) -> None:
-        # The platform palette may have changed with the scheme; take the new one.
+        # The platform palette may have changed with the scheme.  Re-sample it
+        # when the system theme is (next) applied: doing it now in Light/Dark
+        # mode would flash the system colours.
+        self._palette_stale = True
         if self.mode == THEME_SYSTEM:
-            self.app.setPalette(QtGui.QPalette())
-            self._system_palette = QtGui.QPalette(self.app.palette())
             self.apply()
