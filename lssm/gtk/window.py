@@ -22,6 +22,7 @@ from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR,  # noqa: E402
                         script_result_status, scripts_count_text, service_action_cancelled,
                         service_action_question, service_action_result, service_action_running,
                         services_count_text)
+from ..windowlogic import MainWindowLogic  # noqa: E402
 from . import dialogs  # noqa: E402
 
 STATUS_ICONS = {
@@ -112,7 +113,9 @@ def _popover_at(menu: Gio.MenuModel, widget: Gtk.Widget, x: float, y: float) -> 
     return popover
 
 
-class MainWindow(Gtk.ApplicationWindow):
+class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
+    TextViewer = dialogs.TextViewerDialog
+
     def __init__(self, app: Gtk.Application, options: Options, settings: PrefsStore,
                  notice: str | None = None) -> None:
         super().__init__(application=app, title=APP_NAME)
@@ -727,18 +730,6 @@ class MainWindow(Gtk.ApplicationWindow):
     def current_view(self) -> str:
         return self.stack.get_visible_child_name() or "services"
 
-    def refresh_services(self, reload_units: bool = False, then: Callable[[], None] | None = None) -> None:
-        """Re-query systemd in a worker thread (unit list too when ``reload_units``).
-
-        Requests made while a refresh is running are merged and run afterwards.
-        """
-        self._refresher.request(reload_units, then)
-
-    def _on_services_refreshed(self, error: BaseException | None) -> None:
-        self._populate_services()
-        if error is not None:
-            self.set_status(f"Error: failed to query systemd: {error}", "error")
-
     def _populate_services(self) -> None:
         pinned, system = self.services.filtered(self.query)
         visible = pinned + system
@@ -858,10 +849,6 @@ class MainWindow(Gtk.ApplicationWindow):
         row = self.scr_sel.get_selected_item()
         return row.name if row is not None else None
 
-    def selected_script(self) -> Script | None:
-        name = self.selected_script_name()
-        return self.scripts.find(name) if name else None
-
     def _on_script_selected(self) -> None:
         script = self.selected_script()
         if script is None:
@@ -874,54 +861,30 @@ class MainWindow(Gtk.ApplicationWindow):
         self._update_actions()
 
     # ------------------------------------------------------------------
-    # Action sensitivity / labels
+    # Action sensitivity / labels (hooks of MainWindowLogic._update_actions)
     # ------------------------------------------------------------------
-    def _update_actions(self) -> None:
-        name = self.selected_service() if hasattr(self, "svc_view") else None
-        has_svc = name is not None and name not in self.busy
-        for key in ("svc-toggle-active", "svc-restart", "svc-toggle-enabled"):
-            self.act[key].set_enabled(has_svc)
-        for key in ("svc-pin", "svc-logs", "svc-status"):
-            self.act[key].set_enabled(name is not None)
+    def _set_action_enabled(self, key: str, enabled: bool) -> None:
+        self.act[key].set_enabled(enabled)
 
-        if name is not None:
-            info = self.services.get(name)
-            if info.is_active:
-                self.btn_active_lbl.set_text("Stop")
-                self.btn_active_img.set_from_icon_name("media-playback-stop-symbolic")
-            else:
-                self.btn_active_lbl.set_text("Start")
-                self.btn_active_img.set_from_icon_name("media-playback-start-symbolic")
-            if info.is_enabled:
-                self.btn_enabled_lbl.set_text("Disable")
-                self.btn_enabled_img.set_from_icon_name("process-stop-symbolic")
-            else:
-                self.btn_enabled_lbl.set_text("Enable")
-                self.btn_enabled_img.set_from_icon_name("object-select-symbolic")
-            self.btn_pin_lbl.set_text("Unpin" if self.services.is_pinned(name) else "Pin")
+    def _show_service_buttons(self, buttons: dict[str, tuple[str, str | None]]) -> None:
+        widgets = {"svc-toggle-active": (self.btn_active_lbl, self.btn_active_img),
+                   "svc-toggle-enabled": (self.btn_enabled_lbl, self.btn_enabled_img),
+                   "svc-pin": (self.btn_pin_lbl, None)}
+        for key, (text, icon) in buttons.items():
+            label, image = widgets[key]
+            label.set_text(text.replace("_", ""))  # the action bar has no mnemonics
+            if icon is not None and image is not None:
+                image.set_from_icon_name(f"{icon}-symbolic")
 
-        has_script = hasattr(self, "scr_view") and self.selected_script() is not None
-        for key in ("script-run", "script-run-admin", "script-edit", "script-remove"):
-            self.act[key].set_enabled(has_script)
+    def _defer(self, callback: Callable[[], object]) -> None:
+        """Call ``callback`` once the main loop is idle."""
+        GLib.idle_add(lambda: (callback(), GLib.SOURCE_REMOVE)[1])
 
     # ------------------------------------------------------------------
     # View switching & search
     # ------------------------------------------------------------------
     def toggle_view(self) -> None:
         self.stack.set_visible_child_name("scripts" if self.current_view == "services" else "services")
-
-    def _on_view_switched(self, *_a) -> None:
-        if not self._initialized:
-            return
-        if self.current_view == "scripts":
-            self.scripts.load()
-            self._populate_scripts()
-            self.set_status("Scripts view active.")
-        else:
-            self.set_status("Refreshing systemd cache…", busy=True)
-            self.refresh_services(then=lambda: self.set_status("Services view active. Systemd cache refreshed."))
-        self._update_counts()
-        GLib.idle_add(self._focus_current_list)
 
     def _focus_current_list(self) -> bool:
         (self.scr_view if self.current_view == "scripts" else self.svc_view).grab_focus()
@@ -948,25 +911,9 @@ class MainWindow(Gtk.ApplicationWindow):
     def _on_search_changed(self, entry: Gtk.SearchEntry) -> None:
         self._apply_query(entry.get_text().strip())
 
-    def _apply_query(self, query: str) -> None:
-        if query == self.query:
-            return
-        self.query = query
-        self._populate_services()
-        self._populate_scripts()
-
     # ------------------------------------------------------------------
     # Global actions
     # ------------------------------------------------------------------
-    def on_refresh(self) -> None:
-        if self.current_view == "scripts":
-            self.scripts.load()
-            self._populate_scripts()
-            self.set_status("Scripts configuration refreshed.")
-        else:
-            self.set_status("Refreshing systemd cache…", busy=True)
-            self.refresh_services(then=lambda: self.set_status("Systemd cache and process metrics refreshed."))
-
     def _set_resource_columns(self, visible: bool, save: bool = True) -> None:
         for column in self.res_columns:
             column.set_visible(visible)
@@ -987,11 +934,6 @@ class MainWindow(Gtk.ApplicationWindow):
     # ------------------------------------------------------------------
     # Persistent settings
     # ------------------------------------------------------------------
-    def save_setting(self, **changes) -> None:
-        error = self.settings.update(**changes)
-        if error:
-            self.set_status(f"Error: {error}", "error")
-
     def _on_maximized(self, *_a) -> None:
         # Tracked while mapped, so unmapping during destroy cannot reset it.
         if self.get_mapped():
@@ -1059,16 +1001,6 @@ class MainWindow(Gtk.ApplicationWindow):
     # ------------------------------------------------------------------
     # Service actions
     # ------------------------------------------------------------------
-    def on_svc_toggle_active(self) -> None:
-        name = self.selected_service()
-        if name:
-            self.on_svc_action("stop" if self.services.get(name).is_active else "start")
-
-    def on_svc_toggle_enabled(self) -> None:
-        name = self.selected_service()
-        if name:
-            self.on_svc_action("disable" if self.services.get(name).is_enabled else "enable")
-
     def on_svc_action(self, action: str) -> None:
         name = self.selected_service()
         if not name or name in self.busy:
@@ -1095,52 +1027,6 @@ class MainWindow(Gtk.ApplicationWindow):
             self.refresh_services()
 
         dialogs.run_in_thread(lambda: self.services.execute(name, action), done)
-
-    def on_svc_pin_toggle(self) -> None:
-        name = self.selected_service()
-        if not name:
-            return
-        if self.services.is_pinned(name):
-            self._svc_unpin(name)
-        else:
-            self._svc_pin(name)
-
-    def _svc_pin(self, name: str) -> None:
-        try:
-            msg = self.services.pin(name)
-        except OSError as exc:
-            self.set_status(f"Error: cannot save {self.paths.config_file}: {exc}", "error")
-            return
-        self._populate_services()
-        self._select_service(name)
-        self.set_status(msg, "success" if "pinned to top" in msg else "info")
-
-    def _svc_unpin(self, name: str) -> None:
-        try:
-            msg = self.services.unpin(name)
-        except OSError as exc:
-            self.set_status(f"Error: cannot save {self.paths.config_file}: {exc}", "error")
-            return
-        self._populate_services()
-        self._select_service(name)
-        self.set_status(msg)
-
-    def on_svc_logs(self) -> None:
-        name = self.selected_service()
-        if name:
-            from ..services import journal
-            dialogs.TextViewerDialog(self, f"Journal: {name}", "journalctl -u " + name,
-                                     lambda n: journal(name, n), with_lines=True,
-                                     default_lines=self.settings.prefs.journal_lines,
-                                     scroll_to_end=True,
-                                     on_lines_changed=lambda n: self.save_setting(journal_lines=n))
-
-    def on_svc_status(self) -> None:
-        name = self.selected_service()
-        if name:
-            from ..services import status
-            dialogs.TextViewerDialog(self, f"Status: {name}", "systemctl status " + name,
-                                     lambda _n: status(name))
 
     # ------------------------------------------------------------------
     # Script actions
@@ -1169,12 +1055,6 @@ class MainWindow(Gtk.ApplicationWindow):
         self._run_dialogs[script.name] = runner
         runner.dialog.connect("destroy", lambda *_: self._run_dialogs.pop(script.name, None)
                               if self._run_dialogs.get(script.name) is runner else None)
-
-    def is_script_running(self, path: str) -> bool:
-        return any(r.running and r.script.path == path for r in self._run_dialogs.values())
-
-    def running_scripts(self) -> list[dialogs.ScriptRunDialog]:
-        return [r for r in self._run_dialogs.values() if r.running]
 
     def confirm_close(self, on_confirmed: Callable[[], None]) -> None:
         """Before quitting: confirm, terminate and log any running scripts, then call ``on_confirmed``."""
@@ -1227,30 +1107,9 @@ class MainWindow(Gtk.ApplicationWindow):
         self.scripts.log_run(script.name, code, note, as_admin)
         self.set_status(*script_result_status(script.name, code, note))
 
-    def on_script_add(self) -> None:
-        self._edit_script(None)
-
-    def on_script_edit(self) -> None:
-        script = self.selected_script()
-        if script is not None:
-            self._edit_script(script)
-
     def _edit_script(self, script: Script | None) -> None:
         dialogs.ScriptEditDialog(self, self.scripts, self.paths.real_home, script,
-                                 lambda result: self._on_script_edited(script, result))
-
-    def _on_script_edited(self, script: Script | None, result: tuple[str, str] | None) -> None:
-        if result is None:
-            self.set_status("Add script cancelled." if script is None else "Edit script cancelled.")
-            return
-        name, path = result
-        try:
-            msg = self.scripts.add_or_update(name, path, old_name=script.name if script else None)
-        except OSError as exc:
-            self.set_status(f"Error: cannot save {self.scripts.config_file}: {exc}", "error")
-            return
-        self._populate_scripts(select=name)
-        self.set_status(msg, "success")
+                                 lambda result: self._save_edited_script(script, result))
 
     def on_script_remove(self) -> None:
         script = self.selected_script()

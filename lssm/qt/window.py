@@ -10,16 +10,17 @@ from ..config import Options
 from ..prefs import THEMES, PrefsStore
 from ..refresh import ServiceRefresher
 from ..scripts import Script, ScriptStore
-from ..services import ServiceStore, journal, status
+from ..services import ServiceStore
 from ..toolkits import TOOLKIT_QT, TOOLKITS, is_available, label
 from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, CONFIRMED_SERVICE_ACTIONS,
                         SHORTCUTS, STATUS_COLORS, UNIT_COLORS, accel_label, active_color,
                         script_result_status, scripts_count_text, service_action_cancelled,
                         service_action_question, service_action_result, service_action_running,
                         services_count_text, toolkit_change_message)
+from ..windowlogic import MainWindowLogic
 from . import dialogs
 from .compat import API, QT_VERSION, QtCore, QtGui, QtWidgets, Qt, enum_value
-from .dialogs import dim_color, esc
+from .dialogs import dim_color, esc, mnemonic
 from .theme import ThemeManager, icon, pin_icon
 
 SP = QtWidgets.QStyle.StandardPixmap
@@ -260,7 +261,9 @@ class ListView(QtWidgets.QTreeView):
 # Main window
 # ---------------------------------------------------------------------------
 
-class MainWindow(QtWidgets.QMainWindow):
+class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
+    TextViewer = dialogs.TextViewerDialog
+
     def __init__(self, options: Options, settings: PrefsStore, theme: ThemeManager,
                  notice: str | None = None) -> None:
         super().__init__()
@@ -753,18 +756,6 @@ class MainWindow(QtWidgets.QMainWindow):
     def current_view(self) -> str:
         return "scripts" if self.tabs.currentIndex() == 1 else "services"
 
-    def refresh_services(self, reload_units: bool = False, then: Callable[[], None] | None = None) -> None:
-        """Re-query systemd in a worker thread (unit list too when ``reload_units``).
-
-        Requests made while a refresh is running are merged and run afterwards.
-        """
-        self._refresher.request(reload_units, then)
-
-    def _on_services_refreshed(self, error: BaseException | None) -> None:
-        self._populate_services()
-        if error is not None:
-            self.set_status(f"Error: failed to query systemd: {error}", "error")
-
     def _populate_services(self) -> None:
         pinned, system = self.services.filtered(self.query)
         visible = pinned + system
@@ -875,10 +866,6 @@ class MainWindow(QtWidgets.QMainWindow):
             return None
         return self.scr_model.rows[rows[0].row()][0].name
 
-    def selected_script(self) -> Script | None:
-        name = self.selected_script_name()
-        return self.scripts.find(name) if name else None
-
     def _on_script_selected(self) -> None:
         script = self.selected_script()
         if script is None:
@@ -890,56 +877,31 @@ class MainWindow(QtWidgets.QMainWindow):
         self._update_actions()
 
     # ------------------------------------------------------------------
-    # Action sensitivity / labels
+    # Action sensitivity / labels (hooks of MainWindowLogic._update_actions)
     # ------------------------------------------------------------------
-    def _update_actions(self) -> None:
-        name = self.selected_service() if hasattr(self, "svc_view") else None
-        has_svc = name is not None and name not in self.busy
-        for key in ("svc-toggle-active", "svc-restart", "svc-toggle-enabled"):
-            self.act[key].setEnabled(has_svc)
-        for key in ("svc-pin", "svc-logs", "svc-status"):
-            self.act[key].setEnabled(name is not None)
+    # Standard pixmaps for the state-dependent icons when the theme lacks them.
+    _ICON_FALLBACKS = {"media-playback-stop": SP.SP_MediaStop, "media-playback-start": SP.SP_MediaPlay,
+                       "process-stop": SP.SP_DialogCancelButton, "object-select": SP.SP_DialogApplyButton}
 
-        if name is not None:
-            info = self.services.get(name)
-            active = self.act["svc-toggle-active"]
-            if info.is_active:
-                active.setText("&Stop")
-                active.setIcon(icon("media-playback-stop", SP.SP_MediaStop))
-            else:
-                active.setText("&Start")
-                active.setIcon(icon("media-playback-start", SP.SP_MediaPlay))
-            enabled = self.act["svc-toggle-enabled"]
-            if info.is_enabled:
-                enabled.setText("&Disable")
-                enabled.setIcon(icon("process-stop", SP.SP_DialogCancelButton))
-            else:
-                enabled.setText("&Enable")
-                enabled.setIcon(icon("object-select", SP.SP_DialogApplyButton))
-            self.act["svc-pin"].setText("Un&pin" if self.services.is_pinned(name) else "&Pin")
+    def _set_action_enabled(self, key: str, enabled: bool) -> None:
+        self.act[key].setEnabled(enabled)
 
-        has_script = hasattr(self, "scr_view") and self.selected_script() is not None
-        for key in ("script-run", "script-run-admin", "script-edit", "script-remove"):
-            self.act[key].setEnabled(has_script)
+    def _show_service_buttons(self, buttons: dict[str, tuple[str, str | None]]) -> None:
+        for key, (text, name) in buttons.items():
+            action = self.act[key]
+            action.setText(mnemonic(text))
+            if name is not None:
+                action.setIcon(icon(name, self._ICON_FALLBACKS[name]))
+
+    def _defer(self, callback: Callable[[], object]) -> None:
+        """Call ``callback`` once control returns to the event loop."""
+        QtCore.QTimer.singleShot(0, callback)
 
     # ------------------------------------------------------------------
     # View switching & search
     # ------------------------------------------------------------------
     def toggle_view(self) -> None:
         self.tabs.setCurrentIndex(0 if self.current_view == "scripts" else 1)
-
-    def _on_view_switched(self, *_a) -> None:
-        if not self._initialized:
-            return
-        if self.current_view == "scripts":
-            self.scripts.load()
-            self._populate_scripts()
-            self.set_status("Scripts view active.")
-        else:
-            self.set_status("Refreshing systemd cache…", busy=True)
-            self.refresh_services(then=lambda: self.set_status("Services view active. Systemd cache refreshed."))
-        self._update_counts()
-        QtCore.QTimer.singleShot(0, self._focus_current_list)
 
     def _focus_current_list(self) -> None:
         (self.scr_view if self.current_view == "scripts" else self.svc_view).setFocus()
@@ -976,25 +938,9 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self._focus_current_list()
 
-    def _apply_query(self, query: str) -> None:
-        if query == self.query:
-            return
-        self.query = query
-        self._populate_services()
-        self._populate_scripts()
-
     # ------------------------------------------------------------------
     # Global actions
     # ------------------------------------------------------------------
-    def on_refresh(self) -> None:
-        if self.current_view == "scripts":
-            self.scripts.load()
-            self._populate_scripts()
-            self.set_status("Scripts configuration refreshed.")
-        else:
-            self.set_status("Refreshing systemd cache…", busy=True)
-            self.refresh_services(then=lambda: self.set_status("Systemd cache and process metrics refreshed."))
-
     def _set_resource_columns(self, visible: bool, save: bool = True) -> None:
         for col in ServiceModel.NUMERIC:
             self.svc_view.setColumnHidden(col, not visible)
@@ -1109,11 +1055,6 @@ class MainWindow(QtWidgets.QMainWindow):
     # ------------------------------------------------------------------
     # Persistent settings
     # ------------------------------------------------------------------
-    def save_setting(self, **changes) -> None:
-        error = self.settings.update(**changes)
-        if error:
-            self.set_status(f"Error: {error}", "error")
-
     def _save_geometry(self) -> None:
         maximized = self.isMaximized()
         if maximized:
@@ -1137,16 +1078,6 @@ class MainWindow(QtWidgets.QMainWindow):
     # ------------------------------------------------------------------
     # Service actions
     # ------------------------------------------------------------------
-    def on_svc_toggle_active(self) -> None:
-        name = self.selected_service()
-        if name:
-            self.on_svc_action("stop" if self.services.get(name).is_active else "start")
-
-    def on_svc_toggle_enabled(self) -> None:
-        name = self.selected_service()
-        if name:
-            self.on_svc_action("disable" if self.services.get(name).is_enabled else "enable")
-
     def on_svc_action(self, action: str) -> None:
         name = self.selected_service()
         if not name or name in self.busy:
@@ -1170,15 +1101,6 @@ class MainWindow(QtWidgets.QMainWindow):
 
         dialogs.run_in_thread(lambda: self.services.execute(name, action), done)
 
-    def on_svc_pin_toggle(self) -> None:
-        name = self.selected_service()
-        if not name:
-            return
-        if self.services.is_pinned(name):
-            self._svc_unpin(name)
-        else:
-            self._svc_pin(name)
-
     def _pin_selected(self) -> None:
         name = self.selected_service()
         if name:
@@ -1188,41 +1110,6 @@ class MainWindow(QtWidgets.QMainWindow):
         name = self.selected_service()
         if name:
             self._svc_unpin(name)
-
-    def _svc_pin(self, name: str) -> None:
-        try:
-            msg = self.services.pin(name)
-        except OSError as exc:
-            self.set_status(f"Error: cannot save {self.paths.config_file}: {exc}", "error")
-            return
-        self._populate_services()
-        self._select_service(name)
-        self.set_status(msg, "success" if "pinned to top" in msg else "info")
-
-    def _svc_unpin(self, name: str) -> None:
-        try:
-            msg = self.services.unpin(name)
-        except OSError as exc:
-            self.set_status(f"Error: cannot save {self.paths.config_file}: {exc}", "error")
-            return
-        self._populate_services()
-        self._select_service(name)
-        self.set_status(msg)
-
-    def on_svc_logs(self) -> None:
-        name = self.selected_service()
-        if name:
-            dialogs.TextViewerDialog(self, f"Journal: {name}", "journalctl -u " + name,
-                                     lambda n: journal(name, n), with_lines=True,
-                                     default_lines=self.settings.prefs.journal_lines,
-                                     scroll_to_end=True,
-                                     on_lines_changed=lambda n: self.save_setting(journal_lines=n))
-
-    def on_svc_status(self) -> None:
-        name = self.selected_service()
-        if name:
-            dialogs.TextViewerDialog(self, f"Status: {name}", "systemctl status " + name,
-                                     lambda _n: status(name))
 
     # ------------------------------------------------------------------
     # Script actions
@@ -1255,12 +1142,6 @@ class MainWindow(QtWidgets.QMainWindow):
         runner.destroyed.connect(lambda *_a, n=script.name, r=runner:
                                  self._run_dialogs.pop(n, None) if self._run_dialogs.get(n) is r else None)
 
-    def is_script_running(self, path: str) -> bool:
-        return any(r.running and r.script.path == path for r in self._run_dialogs.values())
-
-    def running_scripts(self) -> list[dialogs.ScriptRunDialog]:
-        return [r for r in self._run_dialogs.values() if r.running]
-
     def confirm_close(self) -> bool:
         """Before quitting: confirm, then terminate and log any running scripts."""
         running = self.running_scripts()
@@ -1281,27 +1162,9 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         self.set_status(*script_result_status(script.name, code, note))
 
-    def on_script_add(self) -> None:
-        self._edit_script(None)
-
-    def on_script_edit(self) -> None:
-        script = self.selected_script()
-        if script is not None:
-            self._edit_script(script)
-
     def _edit_script(self, script: Script | None) -> None:
         result = dialogs.ScriptEditDialog(self, self.scripts, self.paths.real_home, script).run()
-        if result is None:
-            self.set_status("Add script cancelled." if script is None else "Edit script cancelled.")
-            return
-        name, path = result
-        try:
-            msg = self.scripts.add_or_update(name, path, old_name=script.name if script else None)
-        except OSError as exc:
-            self.set_status(f"Error: cannot save {self.scripts.config_file}: {exc}", "error")
-            return
-        self._populate_scripts(select=name)
-        self.set_status(msg, "success")
+        self._save_edited_script(script, result)
 
     def on_script_remove(self) -> None:
         script = self.selected_script()

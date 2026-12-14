@@ -25,6 +25,7 @@ from lssm.uicommon import (TERMINATED_NOTE, accel_label, classify_log_line, scri
                            script_result_banner, script_result_status, scripts_count_text,
                            service_action_cancelled, service_action_question, service_action_result,
                            service_action_running, services_count_text, toolkit_change_message)
+from lssm.windowlogic import MainWindowLogic, service_buttons
 
 
 def completed(stdout: str = "", stderr: str = "", rc: int = 0) -> subprocess.CompletedProcess:
@@ -799,3 +800,185 @@ class TerminalTextTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FakeWindow(MainWindowLogic):
+    """The toolkit side of a main window, reduced to what the shared logic uses."""
+
+    def __init__(self, tmp: Path, audit: AuditLog) -> None:
+        self.paths = resolve_paths(config=str(tmp / "services.conf"))
+        self.services = ServiceStore(self.paths.config_file, audit)
+        self.services.system = ["cron", "ssh"]
+        self.services.info = {"cron": services.ServiceInfo("cron", active="active", unit="enabled")}
+        self.scripts = ScriptStore(tmp / "scripts.conf", audit)
+        self.settings = prefs.PrefsStore(tmp / "prefs.conf")
+        self.query = ""
+        self.busy: set[str] = set()
+        self._run_dialogs: dict = {}
+        self._initialized = True
+        self._refresher = mock.Mock()
+        self.current_view = "services"
+        self.svc_view = self.scr_view = object()
+        self.selected = "cron"
+        self.selected_script_name_value: str | None = None
+        self.statuses: list[tuple[str, str]] = []
+        self.calls: list = []
+        self.enabled: dict[str, bool] = {}
+        self.buttons: dict = {}
+        self.TextViewer = mock.Mock()
+
+    def selected_service(self):
+        return self.selected
+
+    def selected_script_name(self):
+        return self.selected_script_name_value
+
+    def set_status(self, text, kind="info", busy=False):
+        self.statuses.append((text, kind))
+
+    def _populate_services(self):
+        self.calls.append("populate_services")
+
+    def _populate_scripts(self, select=None):
+        self.calls.append(("populate_scripts", select))
+
+    def _select_service(self, name):
+        self.calls.append(("select", name))
+
+    def _update_counts(self):
+        self.calls.append("counts")
+
+    def _focus_current_list(self):
+        self.calls.append("focus")
+
+    def on_svc_action(self, action):
+        self.calls.append(("action", action))
+
+    def _edit_script(self, script):
+        self.calls.append(("edit", script))
+
+    def _defer(self, callback):
+        self.calls.append(("defer", callback))
+
+    def _set_action_enabled(self, key, enabled):
+        self.enabled[key] = enabled
+
+    def _show_service_buttons(self, buttons):
+        self.buttons = buttons
+
+
+class WindowLogicTests(TmpDirTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.win = FakeWindow(self.tmp, self.audit)
+
+    def test_service_buttons(self) -> None:
+        on = services.ServiceInfo("a", active="active", unit="enabled")
+        self.assertEqual(service_buttons(on, True),
+                         {"svc-toggle-active": ("_Stop", "media-playback-stop"),
+                          "svc-toggle-enabled": ("_Disable", "process-stop"), "svc-pin": ("Un_pin", None)})
+        off = services.ServiceInfo("a")
+        self.assertEqual(service_buttons(off, False),
+                         {"svc-toggle-active": ("_Start", "media-playback-start"),
+                          "svc-toggle-enabled": ("_Enable", "object-select"), "svc-pin": ("_Pin", None)})
+
+    def test_update_actions(self) -> None:
+        win = self.win
+        win.busy.add("cron")
+        win._update_actions()
+        self.assertFalse(win.enabled["svc-restart"])  # an action is running on it
+        self.assertTrue(win.enabled["svc-logs"])
+        self.assertFalse(win.enabled["script-run"])
+        self.assertEqual(win.buttons["svc-toggle-active"][0], "_Stop")
+        win.busy.clear()
+        win.selected = None
+        win.scripts.scripts = [Script("b", "/b.sh")]
+        win.selected_script_name_value = "b"
+        win.buttons = {}
+        win._update_actions()
+        self.assertFalse(win.enabled["svc-restart"])
+        self.assertFalse(win.enabled["svc-pin"])
+        self.assertTrue(win.enabled["script-remove"])
+        self.assertEqual(win.buttons, {})  # no service: labels stay as they are
+
+    def test_update_actions_while_building(self) -> None:
+        win = self.win
+        del win.svc_view, win.scr_view
+        win._update_actions()  # must not ask the views
+        self.assertFalse(any(win.enabled.values()))
+
+    def test_toggles_pick_the_action(self) -> None:
+        self.win.on_svc_toggle_active()
+        self.win.on_svc_toggle_enabled()
+        self.win.selected = "ssh"  # no metadata: inactive, disabled
+        self.win.on_svc_toggle_active()
+        self.win.on_svc_toggle_enabled()
+        self.assertEqual(self.win.calls, [("action", "stop"), ("action", "disable"),
+                                          ("action", "start"), ("action", "enable")])
+
+    def test_pin_toggle(self) -> None:
+        win = self.win
+        win.on_svc_pin_toggle()
+        self.assertEqual(win.services.pinned, ["cron"])
+        self.assertEqual(win.statuses[-1], ("'cron' pinned to top.", "success"))
+        self.assertEqual(win.calls, ["populate_services", ("select", "cron")])
+        win.on_svc_pin_toggle()
+        self.assertEqual(win.services.pinned, [])
+        self.assertEqual(win.statuses[-1], ("'cron' unpinned.", "info"))
+
+    def test_pin_save_error(self) -> None:
+        with mock.patch.object(fsutil, "write_text", side_effect=PermissionError("denied")):
+            self.win.on_svc_pin_toggle()
+        text, kind = self.win.statuses[-1]
+        self.assertEqual(kind, "error")
+        self.assertIn("cannot save", text)
+        self.assertEqual(self.win.calls, [])
+
+    def test_save_edited_script(self) -> None:
+        win = self.win
+        win._save_edited_script(None, None)
+        self.assertEqual(win.statuses[-1], ("Add script cancelled.", "info"))
+        win._save_edited_script(None, ("b", "/b.sh"))
+        self.assertEqual(win.statuses[-1], ("Added script 'b' to config.", "success"))
+        win._save_edited_script(Script("b", "/b.sh"), ("c", "/c.sh"))
+        self.assertEqual(win.statuses[-1], ("Updated script 'c' in config.", "success"))
+        self.assertEqual([(s.name, s.path) for s in win.scripts.scripts], [("c", "/c.sh")])
+        self.assertEqual(win.calls, [("populate_scripts", "b"), ("populate_scripts", "c")])
+        win._save_edited_script(Script("c", "/c.sh"), None)
+        self.assertEqual(win.statuses[-1], ("Edit script cancelled.", "info"))
+
+    def test_view_switch_and_refresh(self) -> None:
+        win = self.win
+        win._on_view_switched()
+        win._refresher.request.assert_called_once()
+        self.assertEqual(win.statuses[-1], ("Refreshing systemd cache…", "info"))
+        self.assertEqual(win.calls[0], "counts")
+        self.assertEqual(win.calls[1], ("defer", win._focus_current_list))
+        win.current_view = "scripts"
+        win.on_refresh()
+        self.assertEqual(win.statuses[-1], ("Scripts configuration refreshed.", "info"))
+        win._initialized = False
+        win.calls.clear()
+        win._on_view_switched()  # ignored while the window is built
+        self.assertEqual(win.calls, [])
+
+    def test_apply_query_repopulates_once(self) -> None:
+        self.win._apply_query("ssh")
+        self.win._apply_query("ssh")
+        self.assertEqual(self.win.calls, ["populate_services", ("populate_scripts", None)])
+
+    def test_viewers_open_with_the_toolkit_dialog(self) -> None:
+        self.win.on_svc_logs()
+        args, kwargs = self.win.TextViewer.call_args
+        self.assertEqual(args[1:3], ("Journal: cron", "journalctl -u cron"))
+        self.assertTrue(kwargs["scroll_to_end"])
+        self.win.on_svc_status()
+        self.assertEqual(self.win.TextViewer.call_args.args[1], "Status: cron")
+
+    def test_running_scripts(self) -> None:
+        running = mock.Mock(running=True, script=Script("a", "/a.sh"))
+        done = mock.Mock(running=False, script=Script("b", "/b.sh"))
+        self.win._run_dialogs = {"a": running, "b": done}
+        self.assertEqual(self.win.running_scripts(), [running])
+        self.assertTrue(self.win.is_script_running("/a.sh"))
+        self.assertFalse(self.win.is_script_running("/b.sh"))
