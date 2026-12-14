@@ -15,10 +15,11 @@ from lssm import __main__ as entry
 from lssm import fsutil, prefs, services, toolkits
 from lssm.audit import AuditLog
 from lssm.config import parse_args, resolve_paths
+from lssm.refresh import ServiceRefresher
 from lssm.scripts import (ElevationError, Script, ScriptStore, build_run_argv, invalid_entry_reason,
                           invalid_name_reason, invalid_path_reason, normalize_path, parse_scripts,
                           terminate_process_group)
-from lssm.services import ActionResult, ServiceStore, parse_show_output, past_tense
+from lssm.services import ActionResult, ServiceInfo, ServiceStore, parse_show_output, past_tense
 from lssm.termtext import TerminalText
 from lssm.uicommon import (TERMINATED_NOTE, accel_label, classify_log_line, script_edit_hints,
                            script_result_banner, script_result_status, scripts_count_text,
@@ -134,6 +135,107 @@ class ServiceParsingTests(unittest.TestCase):
         self.assertEqual(past_tense("start"), "started")
         self.assertEqual(past_tense("enable"), "enabled")
         self.assertEqual(past_tense("disable"), "disabled")
+
+
+class RefresherTests(TmpDirTest):
+    """ServiceRefresher with jobs that the test runs one at a time."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.conf = self.tmp / "services.conf"
+        self.store = ServiceStore(self.conf, self.audit)
+        self.store.system = ["cron"]
+        self.jobs: list = []
+        self.events: list = []
+        self.closed = False
+        self.refresher = ServiceRefresher(
+            self.store, lambda work, done: self.jobs.append((work, done)),
+            on_busy=lambda running: self.events.append(("busy", running)),
+            on_done=lambda error: self.events.append(("done", error)),
+            is_closed=lambda: self.closed)
+        self.queried: list[list[str]] = []
+        self.units = ["cron", "ssh"]
+
+        def query(names):
+            self.queried.append(list(names))
+            return {n: ServiceInfo(n, active="active") for n in names}
+
+        for patch in (mock.patch.object(services, "query_services", side_effect=query),
+                      mock.patch.object(services, "list_unit_files", side_effect=lambda: list(self.units))):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def run_job(self) -> None:
+        work, done = self.jobs.pop(0)
+        try:
+            result, error = work(), None
+        except Exception as exc:  # noqa: BLE001
+            result, error = None, exc
+        done(result, error)
+
+    def test_refresh_updates_store_and_calls_back(self) -> None:
+        then = mock.Mock()
+        self.refresher.request(then=then)
+        self.assertTrue(self.refresher.running)
+        self.assertFalse(self.refresher.loaded)
+        self.run_job()
+        self.assertEqual(self.queried, [["cron"]])  # snapshot, no unit reload
+        self.assertEqual(self.store.info["cron"].active, "active")
+        self.assertEqual(self.events, [("busy", True), ("busy", False), ("done", None)])
+        then.assert_called_once_with()
+        self.assertTrue(self.refresher.loaded)
+        self.assertFalse(self.refresher.running)
+        self.assertEqual(self.jobs, [])
+
+    def test_requests_while_running_are_merged(self) -> None:
+        first, second, third = mock.Mock(), mock.Mock(), mock.Mock()
+        self.refresher.request(then=first)
+        self.refresher.request(reload_units=True, then=second)
+        self.refresher.request(then=third)
+        self.assertEqual(len(self.jobs), 1)  # one at a time
+        self.run_job()
+        first.assert_called_once_with()
+        second.assert_not_called()
+        self.assertEqual(len(self.jobs), 1)  # the merged follow-up started
+        self.run_job()
+        second.assert_called_once_with()
+        third.assert_called_once_with()
+        self.assertEqual(self.store.system, ["cron", "ssh"])  # the merged reload happened
+        self.assertEqual(self.jobs, [])
+
+    def test_pin_saved_during_reload_is_queried_next(self) -> None:
+        self.refresher.request(reload_units=True)
+        work, done = self.jobs.pop(0)
+        result = work()
+        self.conf.write_text("extra\n")  # pinned while the query ran (e.g. another instance)
+        done(result, None)
+        self.assertEqual(self.store.pinned, ["extra"])
+        self.assertNotIn("extra", self.store.info)
+        self.assertEqual(len(self.jobs), 1)  # follow-up for the unqueried service
+        self.run_job()
+        self.assertIn("extra", self.store.info)
+        self.assertEqual(self.jobs, [])
+
+    def test_error_skips_then_and_reports(self) -> None:
+        then = mock.Mock()
+        services.query_services.side_effect = OSError("dbus down")
+        self.refresher.request(then=then)
+        self.run_job()
+        then.assert_not_called()
+        self.assertIsInstance(self.events[-1][1], OSError)
+        self.assertTrue(self.refresher.loaded)
+        self.assertEqual(self.jobs, [])
+
+    def test_closed_window_drops_results_and_requests(self) -> None:
+        then = mock.Mock()
+        self.refresher.request(then=then)
+        self.closed = True
+        self.run_job()
+        then.assert_not_called()
+        self.assertEqual(self.events, [("busy", True)])
+        self.assertFalse(self.refresher.running)
+        self.refresher.request()
+        self.assertEqual(self.jobs, [])
 
 
 class ActionTests(unittest.TestCase):

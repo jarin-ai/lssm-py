@@ -8,9 +8,9 @@ from .. import APP_NAME, __version__, fsutil
 from ..audit import AuditLog
 from ..config import Options
 from ..prefs import THEMES, PrefsStore
+from ..refresh import ServiceRefresher
 from ..scripts import Script, ScriptStore
-from ..services import (ServiceStore, journal, list_unit_files, merge_names, query_services,
-                        status)
+from ..services import ServiceStore, journal, status
 from ..toolkits import TOOLKIT_QT, TOOLKITS, is_available, label
 from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, CONFIRMED_SERVICE_ACTIONS,
                         SHORTCUTS, STATUS_COLORS, UNIT_COLORS, accel_label, active_color,
@@ -276,12 +276,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.query = ""
         self.busy: set[str] = set()          # services with a running action
         self._run_dialogs: dict[str, dialogs.ScriptRunDialog] = {}
-        self._refreshing = False
-        self._pending_reload = False
-        self._pending_thens: list[Callable[[], None]] = []
         self._initialized = False
-        self._loaded = False
         self._closing = False
+        self._refresher = ServiceRefresher(
+            self.services, dialogs.run_in_thread,
+            on_busy=lambda running: self.refresh_btn.setEnabled(not running),
+            on_done=self._on_services_refreshed, is_closed=lambda: self._closing)
         self._shortcuts_dlg: QtWidgets.QDialog | None = None
         self._visible_services: tuple[list[str], list[str]] = ([], [])
         self._dim_labels: list[tuple[QtWidgets.QLabel, float]] = []
@@ -758,55 +758,12 @@ class MainWindow(QtWidgets.QMainWindow):
 
         Requests made while a refresh is running are merged and run afterwards.
         """
-        self._pending_reload = self._pending_reload or reload_units
-        if then is not None:
-            self._pending_thens.append(then)
-        if self._refreshing:
-            return
-        reload_units, self._pending_reload = self._pending_reload, False
-        thens, self._pending_thens = self._pending_thens, []
-        self._refreshing = True
-        self.refresh_btn.setEnabled(False)
+        self._refresher.request(reload_units, then)
 
-        # The worker only queries and returns data; the store is changed on the
-        # GUI thread in done(), so pin/unpin made meanwhile cannot be overwritten.
-        store = self.services
-        pinned_snapshot = list(store.pinned)
-        system_snapshot = list(store.system)
-
-        def work():
-            if reload_units:
-                system = list_unit_files()
-                pinned = store.read_pinned()
-            else:
-                system, pinned = system_snapshot, pinned_snapshot
-            return system, query_services(merge_names(pinned, system))
-
-        def done(res, error) -> None:
-            self._refreshing = False
-            if self._closing:
-                return
-            self.refresh_btn.setEnabled(True)
-            self._loaded = True
-            follow_up = False
-            if not error:
-                system, info = res
-                if reload_units:
-                    store.system = system
-                    store.load_pinned()  # re-read here: includes pins saved during the query
-                # A service pinned during the query may not have been queried yet.
-                follow_up = any(n not in info for n in store.all_names())
-                store.info = info
-            self._populate_services()
-            if error:
-                self.set_status(f"Error: failed to query systemd: {error}", "error")
-            else:
-                for callback in thens:
-                    callback()
-            if follow_up or self._pending_reload or self._pending_thens:
-                self.refresh_services()
-
-        dialogs.run_in_thread(work, done)
+    def _on_services_refreshed(self, error: BaseException | None) -> None:
+        self._populate_services()
+        if error is not None:
+            self.set_status(f"Error: failed to query systemd: {error}", "error")
 
     def _populate_services(self) -> None:
         pinned, system = self.services.filtered(self.query)
@@ -827,7 +784,7 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self.svc_model.refresh()
 
-        if not self._loaded:
+        if not self._refresher.loaded:
             page = "loading"
         else:
             page = "list" if visible else "empty"
@@ -1055,7 +1012,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.save_setting(auto_refresh=enabled)
 
     def _auto_refresh_tick(self) -> None:
-        if self.current_view == "services" and not self._refreshing:
+        if self.current_view == "services" and not self._refresher.running:
             self.refresh_services()
 
     def _on_theme_selected(self, theme: str) -> None:

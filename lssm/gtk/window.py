@@ -14,8 +14,9 @@ from .. import APP_NAME  # noqa: E402
 from .. import fsutil  # noqa: E402
 from ..config import Options  # noqa: E402
 from ..prefs import PrefsStore  # noqa: E402
+from ..refresh import ServiceRefresher  # noqa: E402
 from ..scripts import Script, ScriptStore  # noqa: E402
-from ..services import ServiceStore, list_unit_files, merge_names, query_services  # noqa: E402
+from ..services import ServiceStore  # noqa: E402
 from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR,  # noqa: E402
                         CONFIRMED_SERVICE_ACTIONS, UNIT_COLORS, active_color,
                         script_result_status, scripts_count_text, service_action_cancelled,
@@ -126,11 +127,12 @@ class MainWindow(Gtk.ApplicationWindow):
         self.query = ""
         self.busy: set[str] = set()          # services with a running action
         self._run_dialogs: dict[str, dialogs.ScriptRunDialog] = {}
-        self._refreshing = False
-        self._pending_reload = False
-        self._pending_thens: list[Callable[[], None]] = []
         self._initialized = False
-        self._loaded = False
+        self._destroyed = False
+        self._refresher = ServiceRefresher(
+            self.services, dialogs.run_in_thread,
+            on_busy=lambda running: self.refresh_btn.set_sensitive(not running),
+            on_done=self._on_services_refreshed, is_closed=lambda: self._destroyed)
         self._auto_refresh_id = 0
         self._visible_services: tuple[list[str], list[str]] = ([], [])
         self._close_confirmed = False
@@ -730,53 +732,12 @@ class MainWindow(Gtk.ApplicationWindow):
 
         Requests made while a refresh is running are merged and run afterwards.
         """
-        self._pending_reload = self._pending_reload or reload_units
-        if then is not None:
-            self._pending_thens.append(then)
-        if self._refreshing:
-            return
-        reload_units, self._pending_reload = self._pending_reload, False
-        thens, self._pending_thens = self._pending_thens, []
-        self._refreshing = True
-        self.refresh_btn.set_sensitive(False)
+        self._refresher.request(reload_units, then)
 
-        # The worker only queries and returns data; the store is changed on the
-        # GTK thread in done(), so pin/unpin made meanwhile cannot be overwritten.
-        store = self.services
-        pinned_snapshot = list(store.pinned)
-        system_snapshot = list(store.system)
-
-        def work():
-            if reload_units:
-                system = list_unit_files()
-                pinned = store.read_pinned()
-            else:
-                system, pinned = system_snapshot, pinned_snapshot
-            return system, query_services(merge_names(pinned, system))
-
-        def done(res, error) -> None:
-            self._refreshing = False
-            self.refresh_btn.set_sensitive(True)
-            self._loaded = True
-            follow_up = False
-            if not error:
-                system, info = res
-                if reload_units:
-                    store.system = system
-                    store.load_pinned()  # re-read here: includes pins saved during the query
-                # A service pinned during the query may not have been queried yet.
-                follow_up = any(n not in info for n in store.all_names())
-                store.info = info
-            self._populate_services()
-            if error:
-                self.set_status(f"Error: failed to query systemd: {error}", "error")
-            else:
-                for callback in thens:
-                    callback()
-            if follow_up or self._pending_reload or self._pending_thens:
-                self.refresh_services()
-
-        dialogs.run_in_thread(work, done)
+    def _on_services_refreshed(self, error: BaseException | None) -> None:
+        self._populate_services()
+        if error is not None:
+            self.set_status(f"Error: failed to query systemd: {error}", "error")
 
     def _populate_services(self) -> None:
         pinned, system = self.services.filtered(self.query)
@@ -795,7 +756,7 @@ class MainWindow(Gtk.ApplicationWindow):
         else:
             self._refresh_cells(self.svc_view)
 
-        if not self._loaded:
+        if not self._refresher.loaded:
             self.svc_stack.set_visible_child_name("loading")
         else:
             self.svc_stack.set_visible_child_name("list" if visible else "empty")
@@ -1046,7 +1007,7 @@ class MainWindow(Gtk.ApplicationWindow):
                           window_height=height if height > 0 else prefs.window_height)
 
     def _auto_refresh_tick(self) -> bool:
-        if self.current_view == "services" and not self._refreshing:
+        if self.current_view == "services" and not self._refresher.running:
             self.refresh_services()
         return True
 
@@ -1439,6 +1400,7 @@ class MainWindow(Gtk.ApplicationWindow):
         return True
 
     def _on_destroy(self, *_a) -> None:
+        self._destroyed = True  # results of a refresh still running are dropped
         self._save_geometry()
         if self._auto_refresh_id:
             GLib.source_remove(self._auto_refresh_id)
