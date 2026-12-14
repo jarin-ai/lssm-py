@@ -34,11 +34,15 @@ class ListRow(GObject.Object):
 
     __gtype_name__ = "LssmListRow"
 
-    def __init__(self, name: str, path: str = "", separator: bool = False) -> None:
+    def __init__(self, name: str, path: str = "", separator: bool = False,
+                 exists: bool = True) -> None:
         super().__init__()
         self.name = name            # service or script name
         self.path = path            # script path (scripts list only)
         self.separator = separator  # the "pinned · systemctl" divider (services list only)
+        # Whether the script file exists, checked when the list is filled
+        # rather than on every cell bind (scripts list only).
+        self.exists = exists
 
 
 # Builds a cell widget / fills it from (widget, row, row is selected).
@@ -675,15 +679,14 @@ class MainWindow(Gtk.ApplicationWindow):
         self._styled(label, selected, self.services.get(row.name).description, alpha=70)
 
     def _cell_script_icon(self, image: Gtk.Image, row: ListRow, _selected: bool) -> None:
-        exists = Script(row.name, row.path).exists
-        image.set_from_icon_name("utilities-terminal-symbolic" if exists else "dialog-warning-symbolic")
+        image.set_from_icon_name("utilities-terminal-symbolic" if row.exists else "dialog-warning-symbolic")
 
     def _cell_script_name(self, label: Gtk.Label, row: ListRow, _selected: bool) -> None:
         label.set_markup(f"<b>{GLib.markup_escape_text(row.name)}</b>")
 
     def _cell_script_path(self, label: Gtk.Label, row: ListRow, _selected: bool) -> None:
         esc = GLib.markup_escape_text(row.path)
-        if Script("", row.path).exists:
+        if row.exists:
             label.set_markup(f'<span alpha="70%">{esc}</span>')
         else:
             label.set_markup(f'<span foreground="{C_ERROR}">{esc}  (missing)</span>')
@@ -872,7 +875,8 @@ class MainWindow(Gtk.ApplicationWindow):
     def _populate_scripts(self, select: str | None = None) -> None:
         selected = select or self.selected_script_name()
         visible = self.scripts.filtered(self.query)
-        self.scr_store.splice(0, self.scr_store.get_n_items(), [ListRow(s.name, s.path) for s in visible])
+        self.scr_store.splice(0, self.scr_store.get_n_items(),
+                              [ListRow(s.name, s.path, exists=s.exists) for s in visible])
         if visible:
             self.scr_stack.set_visible_child_name("list")
             position = next((i for i, s in enumerate(visible) if s.name == selected), 0)

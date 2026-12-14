@@ -511,6 +511,47 @@ class AtomicWriteTests(TmpDirTest):
         self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["services.conf"])
 
 
+def _gtk_dialogs():
+    """lssm.gtk.dialogs, or None when GTK 4 is not installed."""
+    try:
+        from lssm.gtk import dialogs
+    except (ImportError, ValueError):
+        return None
+    return dialogs
+
+
+@unittest.skipIf(_gtk_dialogs() is None, "GTK 4 is not installed")
+class GtkHighlightTests(unittest.TestCase):
+    def tagged_lines(self, text: str) -> list[str]:
+        """Highlight ``text`` like the log viewer; the tags of each buffer line's text."""
+        dialogs = _gtk_dialogs()
+        viewer = object.__new__(dialogs.TextViewerDialog)
+        viewer.buffer = buffer = dialogs.Gtk.TextBuffer()
+        for name in ("error", "warn", "ok"):
+            buffer.create_tag(name)
+        buffer.set_text(text)
+        viewer._highlight(text)
+        result = []
+        for i in range(buffer.get_line_count()):
+            start = dialogs._iter_at_line(buffer, i)
+            end = start.copy()
+            if not end.ends_line():
+                end.forward_to_line_end()
+            names = set()
+            it = start.copy()
+            while it.compare(end) < 0:  # every character of the line has the same tags
+                names.add(",".join(sorted(t.props.name for t in it.get_tags())))
+                it.forward_char()
+            result.append("|".join(sorted(names)))
+        return result
+
+    def test_lines_and_runs(self) -> None:
+        text = ("ok line\nfirst error\nsecond error\r\nwarning: a\rwarning: b\u2029"
+                "plain \u2028 error inside one line\n     Active: active (running)\n")
+        self.assertEqual(self.tagged_lines(text),
+                         ["", "error", "error", "warn", "warn", "error", "ok", ""])
+
+
 class UiCommonTests(unittest.TestCase):
     def test_classify_log_line(self) -> None:
         self.assertEqual(classify_log_line("     Active: active (running) since"), "ok")

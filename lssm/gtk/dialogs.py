@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import codecs
 import os
+import re
 import signal
 import subprocess
 import threading
@@ -105,6 +106,10 @@ def _header_window(parent: Gtk.Window, title: str, subtitle: str,
     return window, header, titles
 
 
+# A line and its terminator, as Gtk.TextBuffer splits lines.
+_BUFFER_LINE_RE = re.compile("([^\r\n\u2029]*)(?:\r\n|[\r\n\u2029]|\\Z)")
+
+
 def _iter_at_line(buffer: Gtk.TextBuffer, line: int) -> Gtk.TextIter:
     result = buffer.get_iter_at_line(line)  # GTK 4: (valid, iter)
     return result[1] if isinstance(result, tuple) else result
@@ -197,10 +202,11 @@ class TextViewerDialog:
         if self._closed:  # dialog closed meanwhile
             return
         self.spinner.stop()
-        text = str(error) if error else (text or "(no output)")
+        # set_text() stops at a NUL character; the highlighting offsets must match.
+        text = (str(error) if error else (text or "(no output)")).replace("\0", "\ufffd")
         position = self.view.get_vadjustment().get_value()
         self.buffer.set_text(text)
-        self._highlight()
+        self._highlight(text)
         if self.scroll_to_end:
             GLib.idle_add(self._scroll_end)
         else:  # a reload keeps the place the user scrolled to (as in the Qt viewer)
@@ -219,15 +225,26 @@ class TextViewerDialog:
             adj.set_value(min(position, max(0.0, adj.get_upper() - adj.get_page_size())))
         return False
 
-    def _highlight(self) -> None:
-        for i in range(self.buffer.get_line_count()):
-            start = _iter_at_line(self.buffer, i)
-            end = start.copy()
-            if not end.ends_line():
-                end.forward_to_line_end()
-            tag = classify_log_line(self.buffer.get_text(start, end, False))
-            if tag:
-                self.buffer.apply_tag_by_name(tag, start, end)
+    def _highlight(self, text: str) -> None:
+        """Tag the lines of ``text``, which is the buffer's whole content.
+
+        Lines are classified in Python; the buffer is only touched once per
+        run of consecutive lines with the same tag, located by character offset.
+        """
+        buffer = self.buffer
+        runs: list[list] = []  # [tag, start, end of text, end of line break]
+        for match in _BUFFER_LINE_RE.finditer(text):
+            tag = classify_log_line(match.group(1))
+            if tag is None:
+                continue
+            run = runs[-1] if runs else None
+            if run is not None and run[0] == tag and run[3] == match.start():
+                run[2], run[3] = match.end(1), match.end()
+            else:
+                runs.append([tag, match.start(), match.end(1), match.end()])
+        for tag, start, end, _next in runs:
+            buffer.apply_tag_by_name(tag, buffer.get_iter_at_offset(start),
+                                     buffer.get_iter_at_offset(end))
 
     def _on_follow_toggled(self, btn: Gtk.ToggleButton) -> None:
         if btn.get_active() and not self._follow_id:
