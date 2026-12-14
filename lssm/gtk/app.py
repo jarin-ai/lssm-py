@@ -15,6 +15,7 @@ from ..config import Options  # noqa: E402
 from ..prefs import THEMES, PrefsStore  # noqa: E402
 from ..toolkits import TOOLKIT_GTK, TOOLKITS, is_available  # noqa: E402
 from ..uicommon import SHORTCUTS, STATUS_COLORS, toolkit_change_message  # noqa: E402
+from .dialogs import connect_window_closed  # noqa: E402
 from .theme import ThemeManager  # noqa: E402
 from .window import MainWindow  # noqa: E402
 
@@ -150,7 +151,7 @@ class Application(Gtk.Application):
     def _on_shortcuts(self, *_a) -> None:
         if self._shortcuts_window is None:  # one window: pressing F1 again raises it
             window = build_shortcuts_window(self.window)
-            window.connect("destroy", lambda *_: setattr(self, "_shortcuts_window", None))
+            connect_window_closed(window, lambda: setattr(self, "_shortcuts_window", None))
             self._shortcuts_window = window
         self._shortcuts_window.present()
 

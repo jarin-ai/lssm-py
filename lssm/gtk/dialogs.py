@@ -35,6 +35,16 @@ from ..uicommon import (FOLLOW_SECONDS, STATUS_COLORS, TERMINATED_NOTE,  # noqa:
                         script_result_banner)
 
 
+def connect_window_closed(window: Gtk.Window, callback: Callable[[], None]) -> None:
+    """Call ``callback`` when ``window`` is closed or destroyed.
+
+    GTK 4 emits "destroy" only once the last reference goes, and Python keeps
+    one, so a closed window would never report it before the app exits.  A
+    destroyed window is unrealized at once (hiding one does not unrealize it).
+    """
+    window.connect("unrealize", lambda *_: callback())
+
+
 def run_in_thread(work: Callable[[], object], done: Callable[[object, BaseException | None], None]) -> None:
     """Run ``work`` in a daemon thread and deliver its result to ``done`` on the GTK main loop."""
     def worker() -> None:
@@ -135,7 +145,7 @@ class TextViewerDialog:
         self._closed = False
 
         self.dialog, header, _ = _header_window(parent, title, subtitle, 960, 620)
-        self.dialog.connect("destroy", self._on_destroy)
+        connect_window_closed(self.dialog, self._on_closed)
         keys = Gtk.EventControllerKey()
         keys.connect("key-pressed", self._on_key)
         self.dialog.add_controller(keys)
@@ -267,7 +277,7 @@ class TextViewerDialog:
             return True
         return False
 
-    def _on_destroy(self, *_a) -> None:
+    def _on_closed(self) -> None:
         self._closed = True
         if self._follow_id:
             GLib.source_remove(self._follow_id)
@@ -453,7 +463,7 @@ class ScriptRunDialog:
         self.dialog, header, self.titles = _header_window(
             parent, self._title("Running"), script.path, 900, 560)
         self.dialog.connect("close-request", self._on_close_request)
-        self.dialog.connect("destroy", self._on_destroy)
+        connect_window_closed(self.dialog, self._on_closed)
 
         self.stop_btn = Gtk.Button(label="_Stop", use_underline=True)
         self.stop_btn.add_css_class("destructive-action")
@@ -529,7 +539,7 @@ class ScriptRunDialog:
 
     def connect_closed(self, callback: Callable[[], None]) -> None:
         """Call ``callback`` once the window is gone."""
-        self.dialog.connect("destroy", lambda *_: callback())
+        connect_window_closed(self.dialog, callback)
 
     def _show_result(self, text: str, kind: str) -> None:
         """Show the result bar; ``kind`` is "info", "warning" or "error"."""
@@ -693,5 +703,5 @@ class ScriptRunDialog:
                     stop_and_close, keep_open)
         return True
 
-    def _on_destroy(self, *_a) -> None:
+    def _on_closed(self) -> None:
         self._closed = True
