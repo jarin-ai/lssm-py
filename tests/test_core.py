@@ -802,10 +802,39 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class FakeRunner:
+    """A run window: records what the shared logic asks of it."""
+
+    def __init__(self, parent, script, store, on_finished, is_running, as_admin=False) -> None:
+        self.script, self.as_admin, self.on_finished = script, as_admin, on_finished
+        self.running = True  # starts on creation, like the real windows
+        self.calls: list = ["start"]
+        self.closed_callbacks: list = []
+
+    def set_script(self, script, as_admin) -> None:
+        self.script, self.as_admin = script, as_admin
+        self.calls.append(("set_script", script.path, as_admin))
+
+    def present(self) -> None:
+        self.calls.append("present")
+
+    def start(self) -> None:
+        self.running = True
+        self.calls.append("start")
+
+    def connect_closed(self, callback) -> None:
+        self.closed_callbacks.append(callback)
+
+    def close(self) -> None:
+        for callback in self.closed_callbacks:
+            callback()
+
+
 class FakeWindow(MainWindowLogic):
     """The toolkit side of a main window, reduced to what the shared logic uses."""
 
     markup_escape = staticmethod(html.escape)
+    ScriptRunner = FakeRunner
 
     def __init__(self, tmp: Path, audit: AuditLog) -> None:
         self.options = parse_args(["--config", str(tmp / "services.conf"), "--log", str(audit.log_file)])
@@ -1114,3 +1143,55 @@ class WindowLogicTests(TmpDirTest):
         self.assertEqual(self.win.running_scripts(), [running])
         self.assertTrue(self.win.is_script_running("/a.sh"))
         self.assertFalse(self.win.is_script_running("/b.sh"))
+
+    def test_run_script_opens_and_reuses_its_window(self) -> None:
+        win = self.win
+        win.scripts.scripts = [Script("b", "/b.sh")]
+        win.selected_script_name_value = "b"
+        win.on_script_run()
+        runner = win._run_dialogs["b"]
+        self.assertIsInstance(runner, FakeRunner)
+        self.assertEqual(win.statuses[-1], ("Running script 'b'…", "info"))
+        self.assertIsNot(runner.script, win.scripts.scripts[0])  # a copy of the entry
+        win.on_script_run()  # still running: only brought to the front
+        self.assertEqual(runner.calls, ["start", "present"])
+        self.assertEqual(win.statuses[-1], ("Script 'b' is already running.", "warning"))
+        runner.running = False
+        win.scripts.scripts[0].path = "/moved.sh"
+        win.on_script_run(as_admin=True)  # finished: the same window runs it again
+        self.assertIs(win._run_dialogs["b"], runner)
+        self.assertEqual(runner.calls[2:], [("set_script", "/moved.sh", True), "present", "start"])
+        self.assertEqual(win.statuses[-1], ("Running script 'b' as root (sudo)…", "info"))
+
+    def test_same_file_under_another_name_is_not_started_twice(self) -> None:
+        win = self.win
+        win.scripts.scripts = [Script("b", "/same.sh"), Script("c", "/same.sh")]
+        win.selected_script_name_value = "b"
+        win.on_script_run()
+        win.selected_script_name_value = "c"
+        win.on_script_run()
+        self.assertEqual(list(win._run_dialogs), ["b"])
+        self.assertEqual(win._run_dialogs["b"].calls, ["start", "present"])
+
+    def test_closed_run_window_is_forgotten(self) -> None:
+        win = self.win
+        win.scripts.scripts = [Script("b", "/b.sh")]
+        win.selected_script_name_value = "b"
+        win.on_script_run()
+        old = win._run_dialogs["b"]
+        win._run_dialogs["b"] = newer = FakeRunner(win, Script("b", "/b.sh"), None, None, None)
+        old.close()  # an older window of the same entry must not drop the newer one
+        self.assertIs(win._run_dialogs["b"], newer)
+        win._run_dialogs["b"] = old
+        old.close()
+        self.assertNotIn("b", win._run_dialogs)
+
+    def test_script_finished(self) -> None:
+        win = self.win
+        win._on_script_finished(Script("b", "/b.sh"), 0, "", as_admin=True)
+        self.assertEqual(win.statuses[-1], ("Success: script 'b' finished (exit 0).", "success"))
+        self.assertIn('DETAILS="exit code 0 (as root via sudo)"', self.log_lines()[-1])
+        win.closed = True
+        win._on_script_finished(Script("b", "/b.sh"), None, TERMINATED_NOTE)
+        self.assertEqual(len(win.statuses), 1)  # not reported any more, but still logged
+        self.assertIn('DETAILS="terminated by user"', self.log_lines()[-1])

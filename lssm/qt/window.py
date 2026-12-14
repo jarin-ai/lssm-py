@@ -13,8 +13,8 @@ from ..scripts import Script, ScriptStore
 from ..services import ServiceStore
 from ..toolkits import TOOLKIT_QT, TOOLKITS, is_available, label
 from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, SHORTCUTS, STATUS_COLORS,
-                        UNIT_COLORS, accel_label, active_color, script_result_status,
-                        scripts_count_text, services_count_text, toolkit_change_message)
+                        UNIT_COLORS, accel_label, active_color, scripts_count_text,
+                        services_count_text, toolkit_change_message)
 from ..windowlogic import MainWindowLogic
 from . import dialogs
 from .compat import API, QT_VERSION, QtCore, QtGui, QtWidgets, Qt, enum_value
@@ -261,6 +261,7 @@ class ListView(QtWidgets.QTreeView):
 
 class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
     TextViewer = dialogs.TextViewerDialog
+    ScriptRunner = dialogs.ScriptRunDialog
     markup_escape = staticmethod(esc)
     _run_in_thread = staticmethod(dialogs.run_in_thread)
 
@@ -1081,41 +1082,6 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
     # ------------------------------------------------------------------
     # Script actions
     # ------------------------------------------------------------------
-    def on_script_run(self, as_admin: bool = False) -> None:
-        script = self.selected_script()
-        if script is None:
-            return
-        if self.is_script_running(script.path):
-            existing = next(r for r in self._run_dialogs.values()
-                            if r.running and r.script.path == script.path)
-            existing.raise_()
-            existing.activateWindow()
-            self.set_status(f"Script '{script.name}' is already running.", "warning")
-            return
-        how = " as root (sudo)" if as_admin else ""
-        self.set_status(f"Running script '{script.name}'{how}…", "info")
-        existing = self._run_dialogs.get(script.name)
-        if existing is not None:  # reuse the finished window instead of opening a second one
-            existing.script = Script(script.name, script.path)
-            existing.as_admin = as_admin
-            existing.raise_()
-            existing.activateWindow()
-            existing.start()
-            return
-        runner = dialogs.ScriptRunDialog(self, Script(script.name, script.path), self.scripts,
-                                         self._on_script_finished, self.is_script_running,
-                                         as_admin=as_admin)
-        self._run_dialogs[script.name] = runner
-        runner.destroyed.connect(lambda *_a, n=script.name, r=runner:
-                                 self._run_dialogs.pop(n, None) if self._run_dialogs.get(n) is r else None)
-
-    def _on_script_finished(self, script: Script, code: int | None, note: str,
-                            as_admin: bool = False) -> None:
-        self.scripts.log_run(script.name, code, note, as_admin)
-        if self._closing:
-            return
-        self.set_status(*script_result_status(script.name, code, note))
-
     def _edit_script(self, script: Script | None) -> None:
         result = dialogs.ScriptEditDialog(self, self.scripts, self.paths.real_home, script).run()
         self._save_edited_script(script, result)

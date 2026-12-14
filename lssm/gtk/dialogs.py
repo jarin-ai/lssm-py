@@ -523,6 +523,14 @@ class ScriptRunDialog:
         self.as_admin = as_admin
         self.titles.set_subtitle(script.path)
 
+    def present(self) -> None:
+        """Show the window and bring it to the front."""
+        self.dialog.present()
+
+    def connect_closed(self, callback: Callable[[], None]) -> None:
+        """Call ``callback`` once the window is gone."""
+        self.dialog.connect("destroy", lambda *_: callback())
+
     def _show_result(self, text: str, kind: str) -> None:
         """Show the result bar; ``kind`` is "info", "warning" or "error"."""
         self.result_label.set_text(text)

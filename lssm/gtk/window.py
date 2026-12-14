@@ -18,8 +18,7 @@ from ..refresh import ServiceRefresher  # noqa: E402
 from ..scripts import Script, ScriptStore  # noqa: E402
 from ..services import ServiceStore  # noqa: E402
 from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, UNIT_COLORS,  # noqa: E402
-                        active_color, script_result_status, scripts_count_text,
-                        services_count_text)
+                        active_color, scripts_count_text, services_count_text)
 from ..windowlogic import MainWindowLogic  # noqa: E402
 from . import dialogs  # noqa: E402
 
@@ -113,6 +112,7 @@ def _popover_at(menu: Gio.MenuModel, widget: Gtk.Widget, x: float, y: float) -> 
 
 class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
     TextViewer = dialogs.TextViewerDialog
+    ScriptRunner = dialogs.ScriptRunDialog
     markup_escape = staticmethod(GLib.markup_escape_text)
     _run_in_thread = staticmethod(dialogs.run_in_thread)
 
@@ -989,31 +989,6 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
     # ------------------------------------------------------------------
     # Script actions
     # ------------------------------------------------------------------
-    def on_script_run(self, as_admin: bool = False) -> None:
-        script = self.selected_script()
-        if script is None:
-            return
-        if self.is_script_running(script.path):
-            existing = next(r for r in self._run_dialogs.values()
-                            if r.running and r.script.path == script.path)
-            existing.dialog.present()
-            self.set_status(f"Script '{script.name}' is already running.", "warning")
-            return
-        how = " as root (sudo)" if as_admin else ""
-        self.set_status(f"Running script '{script.name}'{how}…", "info")
-        existing = self._run_dialogs.get(script.name)
-        if existing is not None:  # reuse the finished window instead of opening a second one
-            existing.set_script(Script(script.name, script.path), as_admin)
-            existing.dialog.present()
-            existing.start()
-            return
-        runner = dialogs.ScriptRunDialog(self, Script(script.name, script.path), self.scripts,
-                                         self._on_script_finished, self.is_script_running,
-                                         as_admin=as_admin)
-        self._run_dialogs[script.name] = runner
-        runner.dialog.connect("destroy", lambda *_: self._run_dialogs.pop(script.name, None)
-                              if self._run_dialogs.get(script.name) is runner else None)
-
     def _on_close_request(self, *_a) -> bool:
         """``True`` keeps the window open while the user decides about running scripts."""
         if self._close_confirmed or not self.running_scripts():
@@ -1036,11 +1011,6 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
                 action.activate(None)
             return True
         return False
-
-    def _on_script_finished(self, script: Script, code: int | None, note: str,
-                            as_admin: bool = False) -> None:
-        self.scripts.log_run(script.name, code, note, as_admin)
-        self.set_status(*script_result_status(script.name, code, note))
 
     def _edit_script(self, script: Script | None) -> None:
         dialogs.ScriptEditDialog(self, self.scripts, self.paths.real_home, script,

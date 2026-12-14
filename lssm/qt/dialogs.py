@@ -691,6 +691,22 @@ class ScriptRunDialog(QtWidgets.QDialog):
     def _title(self, state: str) -> str:
         return f"{state} as root: {self.script.name}" if self.as_admin else f"{state}: {self.script.name}"
 
+    def set_script(self, script: Script, as_admin: bool) -> None:
+        """Point a finished window at a (possibly moved) script before running it again."""
+        self.script = script
+        self.as_admin = as_admin
+        self.path_lbl.setText(script.path)
+
+    def present(self) -> None:
+        """Show the window and bring it to the front."""
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def connect_closed(self, callback: Callable[[], None]) -> None:
+        """Call ``callback`` once the window is gone (it is deleted on close)."""
+        self.destroyed.connect(lambda *_: callback())
+
     def _update_header(self, state: str) -> None:
         self.setWindowTitle(self._title(state))
         self.path_lbl.setText(self.script.path)

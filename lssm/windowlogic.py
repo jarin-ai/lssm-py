@@ -11,8 +11,8 @@ from typing import Callable
 
 from .scripts import Script
 from .services import ServiceInfo, journal, status
-from .uicommon import (CONFIRMED_SERVICE_ACTIONS, service_action_cancelled, service_action_question,
-                       service_action_result, service_action_running)
+from .uicommon import (CONFIRMED_SERVICE_ACTIONS, script_result_status, service_action_cancelled,
+                       service_action_question, service_action_result, service_action_running)
 
 # Actions that need a selected service that has no action running.
 SERVICE_CONTROL_ACTIONS = ("svc-toggle-active", "svc-restart", "svc-toggle-enabled")
@@ -40,9 +40,9 @@ class MainWindowLogic:
     The window sets ``services``, ``scripts``, ``settings``, ``options``,
     ``paths``, ``audit``, ``query``, ``busy``, ``_run_dialogs``,
     ``_refresher``, ``_initialized`` and ``_confirming_close``, and the class
-    attributes ``TextViewer`` (its ``TextViewerDialog``), ``markup_escape``
-    (escapes text for its markup) and ``_run_in_thread`` (its
-    ``run_in_thread``).  It provides ``current_view``,
+    attributes ``TextViewer`` (its ``TextViewerDialog``), ``ScriptRunner``
+    (its ``ScriptRunDialog``), ``markup_escape`` (escapes text for its
+    markup) and ``_run_in_thread`` (its ``run_in_thread``).  It provides ``current_view``,
     ``selected_service()``, ``selected_script_name()``, ``set_status()``,
     ``_populate_services()``, ``_populate_scripts()``, ``_select_service()``,
     ``_focus_current_list()``, ``_edit_script()``, and the hooks
@@ -54,6 +54,7 @@ class MainWindowLogic:
     """
 
     TextViewer: type
+    ScriptRunner: type
     markup_escape: Callable[[str], str]
     _run_in_thread: Callable
 
@@ -262,6 +263,49 @@ class MainWindowLogic:
     def selected_script(self) -> Script | None:
         name = self.selected_script_name()
         return self.scripts.find(name) if name else None
+
+    def on_script_run(self, as_admin: bool = False) -> None:
+        """Run the selected script in its run window (``sudo`` when ``as_admin``).
+
+        A script that is already running is not started twice; a finished
+        window of the same entry is reused instead of opening another one.
+        """
+        script = self.selected_script()
+        if script is None:
+            return
+        running = next((r for r in self._run_dialogs.values()
+                        if r.running and r.script.path == script.path), None)
+        if running is not None:
+            running.present()
+            self.set_status(f"Script '{script.name}' is already running.", "warning")
+            return
+        how = " as root (sudo)" if as_admin else ""
+        self.set_status(f"Running script '{script.name}'{how}…", "info")
+        # A copy: editing the entry later must not change what this window runs.
+        to_run = Script(script.name, script.path)
+        existing = self._run_dialogs.get(script.name)
+        if existing is not None:
+            existing.set_script(to_run, as_admin)
+            existing.present()
+            existing.start()
+            return
+        runner = self.ScriptRunner(self, to_run, self.scripts, self._on_script_finished,
+                                   self.is_script_running, as_admin=as_admin)
+        self._run_dialogs[script.name] = runner
+
+        def forget() -> None:
+            if self._run_dialogs.get(script.name) is runner:
+                del self._run_dialogs[script.name]
+
+        runner.connect_closed(forget)
+
+    def _on_script_finished(self, script: Script, code: int | None, note: str,
+                            as_admin: bool = False) -> None:
+        """A run window's script ended: log it, and report it while the window is open."""
+        self.scripts.log_run(script.name, code, note, as_admin)
+        if self._is_closed():
+            return
+        self.set_status(*script_result_status(script.name, code, note))
 
     def running_scripts(self) -> list:
         """The run windows whose script is still running."""
