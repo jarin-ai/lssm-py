@@ -1,5 +1,12 @@
 # lssm-py
 
+[![Latest release](https://img.shields.io/github/v/release/jarin-ai/lssm-py?sort=semver)](https://github.com/jarin-ai/lssm-py/releases)
+[![License: MIT](https://img.shields.io/github/license/jarin-ai/lssm-py)](LICENSE)
+[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)](#requirements)
+[![GTK 4](https://img.shields.io/badge/GTK-4-4A86CF?logo=gtk&logoColor=white)](#gtk-or-qt)
+[![Qt 6](https://img.shields.io/badge/Qt-6-41CD52?logo=qt&logoColor=white)](#gtk-or-qt)
+[![Platform: Linux with systemd](https://img.shields.io/badge/platform-Linux%20%7C%20systemd-FCC624?logo=linux&logoColor=black)](#requirements)
+
 A desktop app (Python, **GTK 4 or Qt 6**) for monitoring, managing, and inspecting `systemd` services, and for registering and running your own shell scripts. It is a graphical port of [lssm-tui:](https://github.com/jarin-ai/lssm-tui) (`service_manager.sh`). It reads and writes the same config files and the same audit log format, so you can use both tools side by side.
 
 ![Services view (GTK, light theme): pinned services on top, live CPU / memory / PID columns, details panel and action bar](docs/screenshots/services.png)
