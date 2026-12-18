@@ -2,6 +2,17 @@
 
 A desktop app (Python, **GTK 4 or Qt 6**) for monitoring, managing, and inspecting `systemd` services, and for registering and running your own shell scripts. It is a graphical port of [lssm-tui:](https://github.com/jarin-ai/lssm-tui) (`service_manager.sh`). It reads and writes the same config files and the same audit log format, so you can use both tools side by side.
 
+![Services view (GTK, light theme): pinned services on top, live CPU / memory / PID columns, details panel and action bar](docs/screenshots/services.png)
+
+## Screenshots
+
+| | |
+|---|---|
+| ![Scripts view with registered user scripts](docs/screenshots/scripts.png) | ![A script running in the embedded terminal, with its exit code reported](docs/screenshots/script-run.png) |
+| **Scripts view**: your own shell scripts, ready to run or run as admin | **Script run**: output in an embedded interactive terminal (VTE), with the exit code |
+| ![Journal viewer showing journalctl output for a service](docs/screenshots/journal.png) | ![Services view in the dark theme](docs/screenshots/services-dark.png) |
+| **Journal viewer**: `journalctl -u` with adjustable line count and *Follow* mode | **Dark theme**: Follow System, Light, or Dark from the main menu |
+
 ## Features
 
 | Feature | lssm-tui | lssm-py |
@@ -124,6 +135,8 @@ Missing or invalid values fall back to the defaults shown above.
 
 The app has two frontends with the same features, layout, and keyboard shortcuts: one built with GTK 4, one with Qt 6. Pick one under **Toolkit** in the main menu. The choice is saved as `toolkit=` in `lssm-gui.conf` and read once at startup, so it takes effect when you restart the app: **Restart Application**, below the toolkit choice, does that in one step (it asks first if scripts are still running, and keeps your command-line options except `--toolkit`). Only the chosen toolkit is imported: a Qt session never loads GTK, and a GTK session never loads Qt. `--toolkit` overrides the setting for a single run.
 
+![The same services view in the Qt frontend](docs/screenshots/qt-services.png)
+
 If the saved toolkit isn't installed, the app starts with the other one, prints a warning, and shows it in the status bar, so the menu stays reachable and you can switch back. An explicit `--toolkit` is never replaced: if that toolkit is missing, the app exits with an error.
 
 The Qt frontend uses PyQt6, or PySide6 if PyQt6 is missing. Set `QT_API=pyside6` to prefer PySide6. Differences between the two:
@@ -174,6 +187,7 @@ Single-letter shortcuts work whenever the text cursor is not in a text field.
 
 ```
 lssm-gui            launcher script
+docs/screenshots/   images used in this README
 packaging/
   build.sh          builds the .deb and .rpm into dist/
   install.sh        installs the files into a staging root (shared by both packages)
