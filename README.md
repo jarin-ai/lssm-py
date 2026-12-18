@@ -1,6 +1,6 @@
 # lssm-py
 
-A desktop app (Python, **GTK 4 or Qt 6**) for monitoring, managing, and inspecting `systemd` services, and for registering and running your own shell scripts. It is a graphical port of [`lssm-tui`](../lssm-tui) (`service_manager.sh`). It reads and writes the same config files and the same audit log format, so you can use both tools side by side.
+A desktop app (Python, **GTK 4 or Qt 6**) for monitoring, managing, and inspecting `systemd` services, and for registering and running your own shell scripts. It is a graphical port of [lssm-tui:](https://github.com/jarin-ai/lssm-tui) (`service_manager.sh`). It reads and writes the same config files and the same audit log format, so you can use both tools side by side.
 
 ## Features
 
