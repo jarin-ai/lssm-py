@@ -110,6 +110,20 @@ def _popover_at(menu: Gio.MenuModel, widget: Gtk.Widget, x: float, y: float) -> 
     return popover
 
 
+def _set_label_markup(label: Gtk.Label, markup: str) -> None:
+    """Set markup on a selectable label without the previous text's formatting.
+
+    GTK 4.14 lays out a selectable label while its text changes, before the
+    new markup's attributes are in place, and keeps that layout. The label then
+    shows the new text with the old attributes ("<b>apache2</b>.service" followed
+    by "<b>cups</b>.service" shows the bold "cups.se"). Setting the attributes
+    after the text replaces that layout.
+    """
+    _ok, attrs, text, _accel = Pango.parse_markup(markup, -1, "\0")
+    label.set_text(text)
+    label.set_attributes(attrs)
+
+
 class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
     TextViewer = dialogs.TextViewerDialog
     ScriptRunner = dialogs.ScriptRunDialog
@@ -795,15 +809,15 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
     def _on_service_selected(self) -> None:
         name = self.selected_service()
         if name is None:
-            self.d_name.set_text("No service selected")
+            _set_label_markup(self.d_name, "No service selected")
             self.d_desc.set_text("")
             self.d_badges.set_text("")
-            self.d_metrics.set_text("")
+            _set_label_markup(self.d_metrics, "")
         else:
             info = self.services.get(name)
             esc = GLib.markup_escape_text
             pin = "  ·  pinned" if self.services.is_pinned(name) else ""
-            self.d_name.set_markup(f"<b>{esc(name)}</b><span alpha='60%'>.service{pin}</span>")
+            _set_label_markup(self.d_name, f"<b>{esc(name)}</b><span alpha='60%'>.service{pin}</span>")
             self.d_desc.set_text(info.description)
             a_col = active_color(info.active) or "gray"
             u_col = UNIT_COLORS.get(info.unit, "gray")
@@ -811,12 +825,13 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
                 f"<span foreground='{a_col}'>● {esc(info.active)}</span>    "
                 f"<span foreground='{u_col}'>{esc(info.unit)}</span>")
             if info.pid:
-                self.d_metrics.set_markup(
+                _set_label_markup(
+                    self.d_metrics,
                     f"<span alpha='70%'>CPU</span> {info.cpu:.1f} %   "
                     f"<span alpha='70%'>Memory</span> {info.mem_mb:.1f} MB   "
                     f"<span alpha='70%'>PID</span> {info.pid}")
             else:
-                self.d_metrics.set_markup("<span alpha='60%'>No main process</span>")
+                _set_label_markup(self.d_metrics, "<span alpha='60%'>No main process</span>")
         self._update_actions()
 
     # ------------------------------------------------------------------
@@ -853,12 +868,12 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
     def _on_script_selected(self) -> None:
         script = self.selected_script()
         if script is None:
-            self.s_details.set_markup("<span alpha='60%'>No script selected</span>")
+            _set_label_markup(self.s_details, "<span alpha='60%'>No script selected</span>")
         else:
             esc = GLib.markup_escape_text
             state = "" if script.exists else f"   <span foreground='{C_ERROR}'>file not found</span>"
-            self.s_details.set_markup(f"<b>{esc(script.name)}</b>   "
-                                      f"<span alpha='70%'>{esc(script.path)}</span>{state}")
+            _set_label_markup(self.s_details, f"<b>{esc(script.name)}</b>   "
+                                              f"<span alpha='70%'>{esc(script.path)}</span>{state}")
         self._update_actions()
 
     # ------------------------------------------------------------------
