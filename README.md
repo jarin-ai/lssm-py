@@ -1,3 +1,6 @@
+> [!WARNING]
+> **Vibe-coded project.** This repository was written mainly by AI agents and has not been thoroughly reviewed, tested or audited. It may contain bugs or security issues. Use it at your own risk. No warranty, no liability. See the [organisation disclaimer](https://github.com/jarin-ai) for details.
+
 # lssm-py
 
 [![Latest release](https://img.shields.io/github/v/release/jarin-ai/lssm-py?sort=semver)](https://github.com/jarin-ai/lssm-py/releases)
