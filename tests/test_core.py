@@ -302,11 +302,19 @@ class ServiceStoreTests(TmpDirTest):
         store = self.make_store()
         self.assertIn("pinned to top", store.pin("acpid"))
         self.assertIn("already pinned", store.pin("acpid"))
-        self.assertEqual(store.config_file.read_text(), "acpid\nCron\nssh\n")
+        self.assertEqual(store.pinned, ["acpid", "Cron", "ssh"])
         self.assertIn("unpinned", store.unpin("ssh"))
         self.assertIn("not pinned", store.unpin("ssh"))
         actions = [line.split('ACTION="')[1].split('"')[0] for line in self.log_lines()]
         self.assertEqual(actions, ["ADD_CONFIG", "REMOVE_CONFIG"])
+
+    def test_changes_keep_the_other_lines(self) -> None:
+        store = self.make_store()
+        store.config_file.write_bytes(b"# web\nnginx.service\n\n# r\xe9seau\nssh\nssh.service\n")
+        store.pin("zram")
+        store.unpin("ssh")  # both spellings of it
+        self.assertEqual(store.config_file.read_bytes(), b"# web\nnginx.service\n\n# r\xe9seau\nzram\n")
+        self.assertEqual(store.pinned, ["nginx", "zram"])
 
     def test_pins_saved_by_another_program_are_kept(self) -> None:
         store = self.make_store()
@@ -369,6 +377,17 @@ class ScriptTests(TmpDirTest):
         self.assertIn("Removed", store.remove("b"))
         self.assertIn("not found", store.remove("b"))
         self.assertEqual(store.filtered(""), [])
+
+    def test_changes_keep_the_other_lines(self) -> None:
+        store = ScriptStore(self.tmp / "scripts.conf", self.audit)
+        store.config_file.write_bytes(b"# mine\na:/a.sh\nnot an entry\nb = /r\xe9.sh\na=/hidden.sh\n")
+        store.add_or_update("c", "/c.sh")
+        store.add_or_update("x", "/x.sh", old_name="a")  # the repeated "a" goes too
+        self.assertEqual(store.config_file.read_bytes(),
+                         b"# mine\nx=/x.sh\nnot an entry\nb = /r\xe9.sh\nc=/c.sh\n")
+        store.remove("x")
+        self.assertEqual(store.config_file.read_bytes(), b"# mine\nnot an entry\nb = /r\xe9.sh\nc=/c.sh\n")
+        self.assertEqual([s.name for s in store.scripts], ["b", "c"])
 
     def test_scripts_saved_by_another_program_are_kept(self) -> None:
         store = ScriptStore(self.tmp / "scripts.conf", self.audit)

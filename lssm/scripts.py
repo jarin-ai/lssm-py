@@ -84,25 +84,23 @@ def build_run_argv(path: str, as_admin: bool = False, *,
     return [sudo, "--", bash, path]
 
 
+def _parse_line(line: str) -> Script | None:
+    """The entry on a line of the config file; None for a comment or anything else."""
+    line = line.strip()
+    if line.startswith("#"):
+        return None
+    name, _sep, path = line.partition("=" if "=" in line else ":")
+    name, path = name.strip(), path.strip()
+    return Script(name, path) if name and path else None
+
+
 def parse_scripts(text: str) -> list[Script]:
     """Parse ``name=path`` lines; a repeated name keeps its first entry only."""
-    scripts: list[Script] = []
-    seen: set[str] = set()
-    for line in text.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if "=" in line:
-            name, path = line.split("=", 1)
-        elif ":" in line:
-            name, path = line.split(":", 1)
-        else:
-            continue
-        name, path = name.strip(), path.strip()
-        if name and path and name not in seen:
-            seen.add(name)
-            scripts.append(Script(name, path))
-    return scripts
+    scripts: dict[str, Script] = {}
+    for script in map(_parse_line, text.splitlines()):
+        if script is not None:
+            scripts.setdefault(script.name, script)
+    return list(scripts.values())
 
 
 def _breaks_line(text: str) -> bool:
@@ -143,28 +141,14 @@ class ScriptStore:
         self.audit = audit
         self.scripts: list[Script] = []
 
-    def load(self, strict: bool = False) -> None:
-        """Read the config file.
-
-        A file that cannot be read counts as empty, unless ``strict``: then
-        only a missing one does.  Use that before saving, or the scripts in an
-        unreadable file would be overwritten.
-        """
-        try:
-            text = self.config_file.read_text(encoding="utf-8", errors="replace")
-        except OSError as exc:
-            if strict and not isinstance(exc, FileNotFoundError):
-                raise
-            text = ""
-        self.scripts = parse_scripts(text)
-
-    def _save(self, scripts: list[Script]) -> None:
-        """Write ``scripts``, then use them; a failed write raises and changes nothing."""
-        fsutil.write_text(self.config_file, "".join(f"{s.name}={s.path}\n" for s in scripts))
-        self.scripts = scripts
+    def load(self) -> None:
+        self.scripts = parse_scripts(fsutil.read_config(self.config_file))
 
     def find(self, name: str) -> Script | None:
         return next((s for s in self.scripts if s.name == name), None)
+
+    # Changes edit the lines of the file as it is now: lssm-tui may have
+    # changed it, and it may hold comments.  A failed write changes nothing.
 
     def add_or_update(self, name: str, path: str, old_name: str | None = None) -> str:
         """Add a script, or update an existing entry.
@@ -172,28 +156,40 @@ class ScriptStore:
         ``old_name`` (when editing) allows renaming an entry in place.
         Returns a status message.
         """
-        self.load(strict=True)  # lssm-tui may have changed the file
-        names = {s.name for s in self.scripts}
+        entries = [(line, _parse_line(line)) for line in fsutil.read_config_lines(self.config_file)]
+        names = {entry.name for _line, entry in entries if entry is not None}
         # The entry to replace.  Renaming onto another existing entry merges into that one.
         replaced = old_name if old_name in names and name not in names else name
+        new_line = f"{name}={path}"
+        lines: list[str] = []
+        for line, entry in entries:
+            if entry is None or entry.name not in (name, old_name):
+                lines.append(line)
+            elif entry.name == replaced and new_line not in lines:  # the first one counts
+                lines.append(new_line)
+        if replaced not in names:
+            lines.append(new_line)
+        fsutil.write_lines(self.config_file, lines)
+        self.load()
+
         if replaced in names:
-            self._save([Script(name, path) if s.name == replaced else s
-                        for s in self.scripts if s.name in (replaced, name) or s.name != old_name])
             details = f"Updated path to {path}"
             if replaced != name:
                 details = f"Renamed from {old_name}; path {path}"
             self.audit.log("UPDATE_SCRIPT_CONFIG", name, "SUCCESS", details)
             return f"Updated script '{name}' in config."
 
-        self._save([*self.scripts, Script(name, path)])
         self.audit.log("ADD_SCRIPT_CONFIG", name, "SUCCESS", f"Added with path {path}")
         return f"Added script '{name}' to config."
 
     def remove(self, name: str) -> str:
-        self.load(strict=True)
-        if self.find(name) is None:
+        entries = [(line, _parse_line(line)) for line in fsutil.read_config_lines(self.config_file)]
+        kept = [line for line, entry in entries if entry is None or entry.name != name]
+        if len(kept) == len(entries):
+            self.load()
             return f"Script '{name}' not found in config."
-        self._save([s for s in self.scripts if s.name != name])
+        fsutil.write_lines(self.config_file, kept)
+        self.load()
         self.audit.log("REMOVE_SCRIPT_CONFIG", name, "SUCCESS", "Removed from config")
         return f"Removed script '{name}' from config."
 

@@ -79,6 +79,30 @@ def _umask() -> int:
     return 0o022
 
 
+def read_config(path: Path) -> str:
+    """Text of a config file for display; one that cannot be read counts as empty."""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def read_config_lines(path: Path) -> list[str]:
+    """Lines of a config file to edit and save again with :func:`write_lines`.
+
+    Only a missing file counts as empty: other errors are raised, so that an
+    unreadable file is never overwritten.  Invalid UTF-8 survives the round trip.
+    """
+    try:
+        return path.read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+    except FileNotFoundError:
+        return []
+
+
+def write_lines(path: Path, lines: list[str]) -> None:
+    write_text(path, "".join(f"{line}\n" for line in lines))
+
+
 def write_text(path: Path, text: str) -> None:
     """Create parent directories and replace ``path`` atomically.
 
@@ -97,12 +121,12 @@ def write_text(path: Path, text: str) -> None:
         fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
     except PermissionError:
         # The directory is not writable but the file may be: write it in place.
-        target.write_text(text, encoding="utf-8")
+        target.write_text(text, encoding="utf-8", errors="surrogateescape")
         chown_to_user(target)
         return
     tmp = Path(tmp_name)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape") as fh:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())

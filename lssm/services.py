@@ -233,6 +233,12 @@ def _sort_key(name: str) -> tuple[str, str]:
     return (name.lower(), name)
 
 
+def _pinned_name(line: str) -> str:
+    """The service a line of the pinned config names; "" for a comment or an empty line."""
+    line = line.strip()
+    return "" if line.startswith("#") else strip_service_suffix(line)
+
+
 def merge_names(pinned: list[str], system: list[str]) -> list[str]:
     """Pinned names first, then system units, without duplicates."""
     seen: set[str] = set()
@@ -255,30 +261,10 @@ class ServiceStore:
         self.info: dict[str, ServiceInfo] = {}
 
     # -- loading ----------------------------------------------------------
-    def read_pinned(self, strict: bool = False) -> list[str]:
-        """Parse the pinned config file without changing the store (thread-safe).
-
-        A file that cannot be read counts as empty, unless ``strict``: then
-        only a missing one does.  Use that before saving, or the pins in an
-        unreadable file would be overwritten.
-        """
-        pinned: list[str] = []
-        seen: set[str] = set()
-        try:
-            text = self.config_file.read_text(encoding="utf-8", errors="replace")
-        except OSError as exc:
-            if strict and not isinstance(exc, FileNotFoundError):
-                raise
-            text = ""
-        for line in text.splitlines():
-            line = line.strip()
-            if not line or line.startswith("#"):
-                continue
-            svc = strip_service_suffix(line)
-            if svc not in seen:
-                seen.add(svc)
-                pinned.append(svc)
-        return sorted(pinned, key=_sort_key)
+    def read_pinned(self) -> list[str]:
+        """Parse the pinned config file without changing the store (thread-safe)."""
+        names = {_pinned_name(line) for line in fsutil.read_config(self.config_file).splitlines()}
+        return sorted(names - {""}, key=_sort_key)
 
     def load_pinned(self) -> None:
         self.pinned = self.read_pinned()
@@ -302,24 +288,25 @@ class ServiceStore:
     def is_pinned(self, name: str) -> bool:
         return name in self.pinned
 
-    def _save_pinned(self, pinned: list[str]) -> None:
-        """Write ``pinned``, then use it; a failed write raises and changes nothing."""
-        fsutil.write_text(self.config_file, "".join(f"{s}\n" for s in pinned))
-        self.pinned = pinned
-
+    # Changes edit the lines of the file as it is now: lssm-tui may have
+    # changed it, and it may hold comments.  A failed write changes nothing.
     def pin(self, name: str) -> str:
-        self.pinned = self.read_pinned(strict=True)  # lssm-tui may have changed the file
-        if self.is_pinned(name):
+        lines = fsutil.read_config_lines(self.config_file)
+        if name in map(_pinned_name, lines):
+            self.load_pinned()
             return f"'{name}' is already pinned."
-        self._save_pinned(sorted(self.pinned + [name], key=_sort_key))
+        fsutil.write_lines(self.config_file, [*lines, name])
+        self.load_pinned()
         self.audit.log("ADD_CONFIG", name, "SUCCESS", f"Pinned '{name}'")
         return f"'{name}' pinned to top."
 
     def unpin(self, name: str) -> str:
-        self.pinned = self.read_pinned(strict=True)
-        if not self.is_pinned(name):
+        lines = fsutil.read_config_lines(self.config_file)
+        if name not in map(_pinned_name, lines):
+            self.load_pinned()
             return f"'{name}' is not pinned."
-        self._save_pinned([s for s in self.pinned if s != name])
+        fsutil.write_lines(self.config_file, [line for line in lines if _pinned_name(line) != name])
+        self.load_pinned()
         self.audit.log("REMOVE_CONFIG", name, "SUCCESS", f"Unpinned '{name}'")
         return f"'{name}' unpinned."
 
