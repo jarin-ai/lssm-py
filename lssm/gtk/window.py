@@ -18,7 +18,7 @@ from ..refresh import ServiceRefresher  # noqa: E402
 from ..scripts import Script, ScriptStore  # noqa: E402
 from ..services import ServiceStore  # noqa: E402
 from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, UNIT_COLORS,  # noqa: E402
-                        active_color, scripts_count_text, services_count_text)
+                        active_color, scripts_count_text, services_count_text, services_empty_text)
 from ..windowlogic import MainWindowLogic  # noqa: E402
 from . import dialogs  # noqa: E402
 
@@ -361,11 +361,10 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         spinner.set_size_request(32, 32)
         loading.append(spinner)
         loading.append(Gtk.Label(label="Querying systemd…"))
-        clear_btn = Gtk.Button(label="Clear Search")
-        clear_btn.connect("clicked", lambda *_: self.close_search())
-        empty, _, _ = _empty_state("edit-find-symbolic", "No Matching Services",
-                                   "No service name or description matches the search filter.",
-                                   clear_btn)
+        self.svc_empty_btn = Gtk.Button(label="Clear Search")
+        self.svc_empty_btn.connect("clicked", lambda *_: self.close_search())
+        empty, self.svc_empty_title, self.svc_empty_sub = _empty_state(
+            "edit-find-symbolic", "", "", self.svc_empty_btn)
         self.svc_stack.add_named(loading, "loading")
         self.svc_stack.add_named(scrolled, "list")
         self.svc_stack.add_named(empty, "empty")
@@ -765,6 +764,10 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         if not self._refresher.loaded:
             self.svc_stack.set_visible_child_name("loading")
         else:
+            title, subtitle = services_empty_text(self.query)
+            self.svc_empty_title.set_text(title)
+            self.svc_empty_sub.set_text(subtitle)
+            self.svc_empty_btn.set_visible(bool(self.query))
             self.svc_stack.set_visible_child_name("list" if visible else "empty")
         self._on_service_selected()
         self._update_counts()

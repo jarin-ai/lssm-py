@@ -53,6 +53,20 @@ def _run(cmd: list[str], timeout: float | None = 60) -> subprocess.CompletedProc
                           stdin=subprocess.DEVNULL, errors="replace")
 
 
+def _query(cmd: list[str]) -> str:
+    """Output of a query command; raises OSError if it failed without giving any."""
+    proc = _run(cmd)
+    if proc.returncode != 0 and not proc.stdout.strip():
+        raise OSError(_first_line(proc))
+    return proc.stdout
+
+
+def _first_line(proc: subprocess.CompletedProcess) -> str:
+    """What a failed command reported, in one line."""
+    err = (proc.stderr or proc.stdout or "").strip()
+    return err.splitlines()[0] if err else f"exit code {proc.returncode}"
+
+
 def strip_service_suffix(name: str) -> str:
     return name[:-len(".service")] if name.endswith(".service") else name
 
@@ -63,11 +77,8 @@ def strip_service_suffix(name: str) -> str:
 
 def list_unit_files() -> list[str]:
     """Enabled/disabled non-template service units (without ``.service``)."""
-    try:
-        out = _run(["systemctl", "list-unit-files", "--type=service",
-                    "--state=enabled,disabled", "--no-legend", "--no-pager"]).stdout
-    except (OSError, subprocess.SubprocessError):
-        return []
+    out = _query(["systemctl", "list-unit-files", "--type=service",
+                  "--state=enabled,disabled", "--no-legend", "--no-pager"])
     units: list[str] = []
     for line in out.splitlines():
         line = line.strip()
@@ -132,12 +143,9 @@ def query_services(names: list[str]) -> dict[str, ServiceInfo]:
         lookup[name] = name
         lookup[strip_service_suffix(name)] = name
 
-    try:
-        out = _run(["systemctl", "show",
-                    "--property=Id,Names,ActiveState,UnitFileState,Description,MainPID",
-                    "--", *filter(_is_queryable, names)]).stdout
-    except (OSError, subprocess.SubprocessError):
-        out = ""
+    out = _query(["systemctl", "show",
+                  "--property=Id,Names,ActiveState,UnitFileState,Description,MainPID",
+                  "--", *filter(_is_queryable, names)])
 
     for block in parse_show_output(out):
         unit_id = block.get("Id", "")
@@ -226,10 +234,8 @@ def run_systemctl_action(action: str, service: str) -> ActionResult:
             return ActionResult(True, "")
         if proc.returncode == 126:
             return ActionResult(False, "authentication dismissed", cancelled=True)
-        err = (proc.stderr or proc.stdout or "").strip()
 
-    first = err.splitlines()[0] if err else f"exit code {proc.returncode}"
-    return ActionResult(False, first)
+    return ActionResult(False, _first_line(proc))
 
 
 def past_tense(action: str) -> str:

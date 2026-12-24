@@ -24,7 +24,8 @@ from lssm.termtext import TerminalText
 from lssm.uicommon import (TERMINATED_NOTE, accel_label, classify_log_line, script_edit_hints,
                            script_result_banner, script_result_status, scripts_count_text,
                            service_action_cancelled, service_action_question, service_action_result,
-                           service_action_running, services_count_text, toolkit_change_message)
+                           service_action_running, services_count_text, services_empty_text,
+                           toolkit_change_message)
 from lssm.windowlogic import MainWindowLogic, service_buttons
 
 
@@ -129,6 +130,21 @@ class ServiceParsingTests(unittest.TestCase):
         self.assertEqual(info["syslog"].active, "active")
         self.assertEqual(info["syslog"].description, "System Logging Service")
         self.assertAlmostEqual(info["syslog"].mem_mb, 1.0)
+
+    def test_a_failing_systemctl_is_an_error(self) -> None:
+        for query in (services.list_unit_files, lambda: services.query_services(["cron"])):
+            failed = completed(stderr="Failed to connect to bus: No such file\nmore", rc=1)
+            with mock.patch.object(services, "_run", return_value=failed), \
+                    self.assertRaisesRegex(OSError, "^Failed to connect to bus: No such file$"):
+                query()
+            with mock.patch.object(services, "_run", side_effect=FileNotFoundError("systemctl")), \
+                    self.assertRaises(FileNotFoundError):
+                query()
+
+    def test_an_incomplete_answer_is_used(self) -> None:
+        with mock.patch.object(services, "_run",
+                               return_value=completed("Id=cron.service\nActiveState=active\n", rc=1)):
+            self.assertEqual(services.query_services(["cron"])["cron"].active, "active")
 
     def test_invalid_names_do_not_hide_the_other_services(self) -> None:
         calls = []
@@ -877,6 +893,10 @@ class MessageTests(TmpDirTest):
         self.assertEqual(services_count_text(2, 1, "ssh"), "2 services · 1 pinned · filter “ssh”")
         self.assertEqual(scripts_count_text(1, 4, "back"), "1 of 4 scripts · filter “back”")
         self.assertEqual(scripts_count_text(4, 4), "4 of 4 scripts")
+
+    def test_services_empty_text(self) -> None:
+        self.assertEqual(services_empty_text("web")[0], "No Matching Services")
+        self.assertEqual(services_empty_text("")[0], "No Services")  # not blamed on the search
 
     def test_script_edit_hints(self) -> None:
         store = ScriptStore(self.tmp / "scripts.conf", self.audit)

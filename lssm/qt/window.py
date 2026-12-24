@@ -14,7 +14,7 @@ from ..services import ServiceStore
 from ..toolkits import TOOLKIT_QT, TOOLKITS, is_available, label, request_restart
 from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, SHORTCUTS, STATUS_COLORS,
                         UNIT_COLORS, accel_label, active_color, scripts_count_text,
-                        services_count_text, toolkit_change_message)
+                        services_count_text, services_empty_text, toolkit_change_message)
 from ..windowlogic import MainWindowLogic
 from . import dialogs
 from .compat import API, QT_VERSION, QtCore, QtGui, QtWidgets, Qt, enum_value
@@ -614,12 +614,10 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         loading_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lbox.addWidget(loading_lbl)
         lbox.addStretch(1)
-        clear_btn = QtWidgets.QPushButton("Clear Search")
-        clear_btn.clicked.connect(self.close_search)
-        empty, _, _ = self._empty_state(icon("edit-find", SP.SP_FileDialogContentsView),
-                                        "No Matching Services",
-                                        "No service name or description matches the search filter.",
-                                        clear_btn)
+        self.svc_empty_btn = QtWidgets.QPushButton("Clear Search")
+        self.svc_empty_btn.clicked.connect(self.close_search)
+        empty, self.svc_empty_title, self.svc_empty_sub = self._empty_state(
+            icon("edit-find", SP.SP_FileDialogContentsView), "", "", self.svc_empty_btn)
         self.svc_pages = {"loading": loading, "list": view, "empty": empty}
         for page in self.svc_pages.values():
             self.svc_stack.addWidget(page)
@@ -784,6 +782,10 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
             page = "loading"
         else:
             page = "list" if visible else "empty"
+            title, subtitle = services_empty_text(self.query)
+            self.svc_empty_title.setText(title)
+            self.svc_empty_sub.setText(subtitle)
+            self.svc_empty_btn.setVisible(bool(self.query))
         self.svc_stack.setCurrentWidget(self.svc_pages[page])
         self._on_service_selected()
         self._update_counts()

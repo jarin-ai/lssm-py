@@ -192,6 +192,13 @@ def services_count_text(shown: int, pinned: int, query: str = "") -> str:
     return f"{shown} services · {pinned} pinned{_filter_suffix(query)}"
 
 
+def services_empty_text(query: str) -> tuple[str, str]:
+    """(title, subtitle) shown instead of an empty services list."""
+    if query:
+        return "No Matching Services", "No service name or description matches the search filter."
+    return "No Services", "systemd returned no services. Refresh (r) to try again."
+
+
 def scripts_count_text(shown: int, total: int, query: str = "") -> str:
     return f"{shown} of {total} scripts{_filter_suffix(query)}"
 
