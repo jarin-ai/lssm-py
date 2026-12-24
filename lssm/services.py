@@ -255,13 +255,20 @@ class ServiceStore:
         self.info: dict[str, ServiceInfo] = {}
 
     # -- loading ----------------------------------------------------------
-    def read_pinned(self) -> list[str]:
-        """Parse the pinned config file without changing the store (thread-safe)."""
+    def read_pinned(self, strict: bool = False) -> list[str]:
+        """Parse the pinned config file without changing the store (thread-safe).
+
+        A file that cannot be read counts as empty, unless ``strict``: then
+        only a missing one does.  Use that before saving, or the pins in an
+        unreadable file would be overwritten.
+        """
         pinned: list[str] = []
         seen: set[str] = set()
         try:
             text = self.config_file.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        except OSError as exc:
+            if strict and not isinstance(exc, FileNotFoundError):
+                raise
             text = ""
         for line in text.splitlines():
             line = line.strip()
@@ -301,7 +308,7 @@ class ServiceStore:
         self.pinned = pinned
 
     def pin(self, name: str) -> str:
-        self.load_pinned()  # another program (lssm-tui) may have changed the file
+        self.pinned = self.read_pinned(strict=True)  # lssm-tui may have changed the file
         if self.is_pinned(name):
             return f"'{name}' is already pinned."
         self._save_pinned(sorted(self.pinned + [name], key=_sort_key))
@@ -309,7 +316,7 @@ class ServiceStore:
         return f"'{name}' pinned to top."
 
     def unpin(self, name: str) -> str:
-        self.load_pinned()
+        self.pinned = self.read_pinned(strict=True)
         if not self.is_pinned(name):
             return f"'{name}' is not pinned."
         self._save_pinned([s for s in self.pinned if s != name])

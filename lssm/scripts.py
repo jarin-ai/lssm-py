@@ -143,10 +143,18 @@ class ScriptStore:
         self.audit = audit
         self.scripts: list[Script] = []
 
-    def load(self) -> None:
+    def load(self, strict: bool = False) -> None:
+        """Read the config file.
+
+        A file that cannot be read counts as empty, unless ``strict``: then
+        only a missing one does.  Use that before saving, or the scripts in an
+        unreadable file would be overwritten.
+        """
         try:
             text = self.config_file.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+        except OSError as exc:
+            if strict and not isinstance(exc, FileNotFoundError):
+                raise
             text = ""
         self.scripts = parse_scripts(text)
 
@@ -164,7 +172,7 @@ class ScriptStore:
         ``old_name`` (when editing) allows renaming an entry in place.
         Returns a status message.
         """
-        self.load()  # another program (lssm-tui) may have changed the file
+        self.load(strict=True)  # lssm-tui may have changed the file
         names = {s.name for s in self.scripts}
         # The entry to replace.  Renaming onto another existing entry merges into that one.
         replaced = old_name if old_name in names and name not in names else name
@@ -182,7 +190,7 @@ class ScriptStore:
         return f"Added script '{name}' to config."
 
     def remove(self, name: str) -> str:
-        self.load()
+        self.load(strict=True)
         if self.find(name) is None:
             return f"Script '{name}' not found in config."
         self._save([s for s in self.scripts if s.name != name])

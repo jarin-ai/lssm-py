@@ -318,6 +318,18 @@ class ServiceStoreTests(TmpDirTest):
         self.assertEqual(store.read_pinned(), ["mysql", "zram"])
         self.assertEqual(store.pinned, ["mysql", "zram"])
 
+    @unittest.skipIf(os.geteuid() == 0, "root can read every file")
+    def test_unreadable_config_is_not_overwritten(self) -> None:
+        store = self.make_store()
+        store.config_file.chmod(0)
+        store.load_pinned()  # shown as empty ...
+        self.assertEqual(store.pinned, [])
+        for change in (store.pin, store.unpin):  # ... but never saved like that
+            with self.assertRaises(PermissionError):
+                change("ssh")
+        store.config_file.chmod(0o600)
+        self.assertEqual(store.read_pinned(), ["Cron", "ssh"])
+
     def test_failed_save_leaves_the_pins_unchanged(self) -> None:
         store = self.make_store()
         with mock.patch.object(fsutil, "write_text", side_effect=PermissionError("denied")):
@@ -367,6 +379,19 @@ class ScriptTests(TmpDirTest):
         store.config_file.write_text("a=/a.sh\nb=/b.sh\nd=/d.sh\n")
         store.remove("a")
         self.assertEqual(store.config_file.read_text(), "b=/b.sh\nd=/d.sh\n")
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read every file")
+    def test_unreadable_config_is_not_overwritten(self) -> None:
+        store = ScriptStore(self.tmp / "scripts.conf", self.audit)
+        store.config_file.write_text("a=/a.sh\n")
+        store.config_file.chmod(0)
+        store.load()  # shown as empty ...
+        self.assertEqual(store.scripts, [])
+        for change in (lambda: store.add_or_update("b", "/b.sh"), lambda: store.remove("a")):
+            with self.assertRaises(PermissionError):  # ... but never saved like that
+                change()
+        store.config_file.chmod(0o600)
+        self.assertEqual(store.config_file.read_text(), "a=/a.sh\n")
 
     def test_failed_save_leaves_the_scripts_unchanged(self) -> None:
         store = ScriptStore(self.tmp / "scripts.conf", self.audit)
