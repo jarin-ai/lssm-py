@@ -15,7 +15,7 @@ BuildArch:      noarch
 BuildRequires:  python3-devel
 BuildRequires:  desktop-file-utils
 
-Requires:       python3 >= 3.9
+Requires:       python3 >= 3.10
 Requires:       systemd
 Requires:       procps-ng
 # Either GUI toolkit is enough; GTK 4 comes first so it is the default pick.

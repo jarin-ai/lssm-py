@@ -5,7 +5,7 @@
 
 [![Latest release](https://img.shields.io/github/v/release/jarin-ai/lssm-py?sort=semver)](https://github.com/jarin-ai/lssm-py/releases)
 [![License: MIT](https://img.shields.io/github/license/jarin-ai/lssm-py)](LICENSE)
-[![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776AB?logo=python&logoColor=white)](#requirements)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](#requirements)
 [![GTK 4](https://img.shields.io/badge/GTK-4-4A86CF?logo=gtk&logoColor=white)](#gtk-or-qt)
 [![Qt 6](https://img.shields.io/badge/Qt-6-41CD52?logo=qt&logoColor=white)](#gtk-or-qt)
 [![Platform: Linux with systemd](https://img.shields.io/badge/platform-Linux%20%7C%20systemd-FCC624?logo=linux&logoColor=black)](#requirements)
@@ -44,7 +44,7 @@ A desktop app (Python, **GTK 4 or Qt 6**) for monitoring, managing, and inspecti
 ## Requirements
 
 - Linux with systemd (`systemctl`, `journalctl`), plus `ps`
-- Python ≥ 3.9 with **either** PyGObject and GTK 4 (4.0 or newer) **or** a Qt 6 binding (PyQt6 or PySide6). Only the toolkit you use needs to be installed.
+- Python ≥ 3.10 with **either** PyGObject and GTK 4 (4.0 or newer) **or** a Qt 6 binding (PyQt6 or PySide6). Only the toolkit you use needs to be installed.
 - GTK only, optional but recommended: VTE for GTK 4 (typelib `Vte-3.91`, VTE ≥ 0.70), for interactive script runs. Without it, script output is still streamed, but scripts can't read input. (The Qt frontend doesn't need it; see [GTK or Qt](#gtk-or-qt).)
 - polkit (and `pkexec`), for starting, stopping, enabling, and disabling services as a normal user
 - `sudo`, for running scripts as administrator (with GTK, VTE as well). Not needed when the app itself runs as root.
@@ -92,7 +92,7 @@ python3 -m lssm
 | Command | Output | Build requirement |
 |---|---|---|
 | `packaging/build.sh deb` | `lssm-gui_<version>-1_all.deb` for Debian, Ubuntu, Mint | `dpkg-deb` (always present on Debian-based systems) |
-| `packaging/build.sh rpm` | `lssm-gui-<version>-1.noarch.rpm` for Fedora, RHEL, openSUSE | `rpmbuild`: `sudo dnf install rpm-build python3-devel desktop-file-utils` on Fedora, or `sudo apt install rpm` on Debian/Ubuntu |
+| `packaging/build.sh rpm` | `lssm-gui-<version>-1.noarch.rpm` for Fedora, RHEL 10, openSUSE | `rpmbuild`: `sudo dnf install rpm-build python3-devel desktop-file-utils` on Fedora, or `sudo apt install rpm` on Debian/Ubuntu |
 | `packaging/build.sh` | both | both |
 
 The version comes from `__version__` in `lssm/__init__.py`. `PKG_RELEASE` and `MAINTAINER` (`Name <email>`, the default comes from `git config`) override the package revision and the `.deb` maintainer. The RPM build also runs the unit tests. Build the RPM on Fedora to get precompiled bytecode; on other hosts the package works the same but compiles at each start.
