@@ -175,7 +175,7 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         keys.connect("key-pressed", self._on_key_press)
         self.add_controller(keys)
         self.connect("close-request", self._on_close_request)
-        self.connect("destroy", self._on_destroy)
+        dialogs.connect_window_closed(self, self._on_closed)
 
         self.scripts.load()
         self._populate_scripts()
@@ -1167,7 +1167,7 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
             return False
         return True
 
-    def _on_destroy(self, *_a) -> None:
+    def _on_closed(self) -> None:
         self._destroyed = True  # results of a refresh still running are dropped
         self._save_geometry()
         if self._auto_refresh_id:
