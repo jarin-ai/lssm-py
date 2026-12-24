@@ -1207,6 +1207,18 @@ class WindowLogicTests(TmpDirTest):
         self.assertEqual(win.statuses[-1], ("Config and log files deleted. Defaults re-initialized.", "success"))
         self.assertIn('ACTION="CLEAR"', self.log_lines()[-1])
 
+    def test_clear_config_reports_what_could_not_be_deleted(self) -> None:
+        win = self.win
+        win.paths.config_file.mkdir()  # cannot be unlinked, not even by root
+        win.scripts.config_file.write_text("a=/a.sh\n")
+        win.on_clear_config()
+        self.assertFalse(win.scripts.config_file.exists())  # the others are still deleted
+        win._refresher.request.call_args.args[1]()  # the refresh finished
+        text, kind = win.statuses[-1]
+        self.assertEqual(kind, "error")
+        self.assertIn(str(win.paths.config_file), text)
+        self.assertIn('RESULT="FAILURE"', self.log_lines()[-1])
+
     def test_clear_config_without_log_lists_no_log(self) -> None:
         self.win.options = parse_args(["--config", str(self.tmp / "services.conf"), "--no-log"])
         self.win.answer = False

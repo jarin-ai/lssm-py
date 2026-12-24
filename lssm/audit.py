@@ -31,9 +31,5 @@ class AuditLog:
             pass
 
     def delete(self) -> None:
-        if not self.enabled:
-            return
-        try:
-            self.log_file.unlink()
-        except OSError:
-            pass
+        if self.enabled:
+            self.log_file.unlink(missing_ok=True)

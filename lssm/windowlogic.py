@@ -221,14 +221,21 @@ class MainWindowLogic:
                       lambda: self.set_status("Clear cancelled by user."))
 
     def _clear_config(self) -> None:
-        self.services.delete_config()
-        self.scripts.delete_config()
-        self.audit.delete()
+        errors = []
+        for delete in (self.services.delete_config, self.scripts.delete_config, self.audit.delete):
+            try:
+                delete()
+            except OSError as exc:
+                errors.append(str(exc))
         self.scripts.load()
         self._populate_scripts()
         self.set_status("Re-initializing defaults…", busy=True)
 
         def after() -> None:
+            if errors:
+                self.audit.log("CLEAR", "CONFIG_AND_LOGS", "FAILURE", "; ".join(errors))
+                self.set_status(f"Error: not everything was deleted: {'; '.join(errors)}", "error")
+                return
             self.audit.log("CLEAR", "CONFIG_AND_LOGS", "SUCCESS", "Deleted config and logs, reset to defaults")
             self.set_status("Config and log files deleted. Defaults re-initialized.", "success")
 

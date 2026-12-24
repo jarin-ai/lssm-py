@@ -380,7 +380,4 @@ class ServiceStore:
         return result
 
     def delete_config(self) -> None:
-        try:
-            self.config_file.unlink()
-        except OSError:
-            pass
+        self.config_file.unlink(missing_ok=True)
