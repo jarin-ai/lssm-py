@@ -1375,6 +1375,21 @@ class WindowLogicTests(TmpDirTest):
         self.assertEqual(list(win._run_dialogs), ["b"])
         self.assertEqual(win._run_dialogs["b"].calls, ["start", "present"])
 
+    def test_entry_edited_while_running_keeps_its_window(self) -> None:
+        win = self.win
+        win._save_edited_script(None, ("b", "/old.sh"))
+        win.selected_script_name_value = "b"
+        win.on_script_run()
+        runner = win._run_dialogs["b"]
+        win._save_edited_script(Script("b", "/old.sh"), ("b", "/new.sh"))
+        win.on_script_run()
+        self.assertEqual(runner.script.path, "/old.sh")  # what it is really running
+        self.assertTrue(win.is_script_running("/old.sh"))
+        self.assertEqual(win.statuses[-1], ("Script 'b' is already running.", "warning"))
+        runner.running = False
+        win.on_script_run()
+        self.assertEqual(runner.script.path, "/new.sh")
+
     def test_closed_run_window_is_forgotten(self) -> None:
         win = self.win
         win.scripts.scripts = [Script("b", "/b.sh")]

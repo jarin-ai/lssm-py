@@ -278,14 +278,16 @@ class MainWindowLogic:
     def on_script_run(self, as_admin: bool = False) -> None:
         """Run the selected script in its run window (``sudo`` when ``as_admin``).
 
-        A script that is already running is not started twice; a finished
-        window of the same entry is reused instead of opening another one.
+        A script that is already running is not started twice, nor is an entry
+        whose path was edited while it runs; a finished window of the same
+        entry is reused instead of opening another one.
         """
         script = self.selected_script()
         if script is None:
             return
         running = next((r for r in self._run_dialogs.values()
-                        if r.running and r.script.path == script.path), None)
+                        if r.running and (r.script.path == script.path
+                                          or r.script.name == script.name)), None)
         if running is not None:
             running.present()
             self.set_status(f"Script '{script.name}' is already running.", "warning")
