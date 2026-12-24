@@ -143,6 +143,7 @@ class TextViewerDialog:
         self._loading = False
         self._reload_pending = False
         self._closed = False
+        self._text: str | None = None  # what is shown
 
         self.dialog, header, _ = _header_window(parent, title, subtitle, 960, 620)
         connect_window_closed(self.dialog, self._on_closed)
@@ -178,6 +179,7 @@ class TextViewerDialog:
         self.buffer.create_tag("error", foreground=STATUS_COLORS["error"], weight=Pango.Weight.BOLD)
         self.buffer.create_tag("warn", foreground=STATUS_COLORS["warning"])
         self.buffer.create_tag("ok", foreground=STATUS_COLORS["success"], weight=Pango.Weight.BOLD)
+        self._end = self.buffer.create_mark(None, self.buffer.get_end_iter(), False)
         view = Gtk.TextView(buffer=self.buffer, editable=False, cursor_visible=False,
                             monospace=True, wrap_mode=Gtk.WrapMode.NONE)
         view.set_left_margin(12)
@@ -214,19 +216,25 @@ class TextViewerDialog:
         self.spinner.stop()
         # set_text() stops at a NUL character; the highlighting offsets must match.
         text = (str(error) if error else (text or "(no output)")).replace("\0", "\ufffd")
-        position = self.view.get_vadjustment().get_value()
-        self.buffer.set_text(text)
-        self._highlight(text)
-        if self.scroll_to_end:
-            GLib.idle_add(self._scroll_end)
-        else:  # a reload keeps the place the user scrolled to (as in the Qt viewer)
-            GLib.idle_add(self._scroll_to, position)
+        if text != self._text:
+            adj = self.view.get_vadjustment()
+            position = adj.get_value()
+            # _scroll_end stops at the end of the text, above the margin.
+            at_end = position >= adj.get_upper() - adj.get_page_size() - self.view.get_bottom_margin() - 2
+            first, self._text = self._text is None, text
+            self.buffer.set_text(text)
+            self._highlight(text)
+            if self.scroll_to_end and (first or at_end):
+                GLib.idle_add(self._scroll_end)
+            else:  # a reload keeps the place the user scrolled to (as in the Qt viewer)
+                GLib.idle_add(self._scroll_to, position)
         if self._reload_pending:
             self.reload()
 
     def _scroll_end(self) -> bool:
         if not self._closed:
-            self.view.scroll_to_iter(self.buffer.get_end_iter(), 0.0, False, 0.0, 1.0)
+            # Unlike an iter, a mark is scrolled to once the new lines are measured.
+            self.view.scroll_to_mark(self._end, 0.0, False, 0.0, 1.0)
         return False
 
     def _scroll_to(self, position: float) -> bool:

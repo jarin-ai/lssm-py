@@ -160,6 +160,7 @@ class TextViewerDialog(QtWidgets.QDialog):
         self._loading = False
         self._reload_pending = False
         self._closed = False
+        self._text: str | None = None  # what is shown
 
         reload_btn = QtWidgets.QToolButton()
         reload_btn.setIcon(icon("view-refresh", SP.SP_BrowserReload))
@@ -242,13 +243,17 @@ class TextViewerDialog(QtWidgets.QDialog):
         if self._closed:
             return
         self.busy.hide()
-        bar = self.view.verticalScrollBar()
-        position = bar.value()
-        self.view.setPlainText(str(error) if error else (text or "(no output)"))
-        if self.scroll_to_end:
-            bar.setValue(bar.maximum())
-        else:
-            bar.setValue(min(position, bar.maximum()))
+        text = str(error) if error else (text or "(no output)")
+        if text != self._text:
+            bar = self.view.verticalScrollBar()
+            position = bar.value()
+            at_end = position >= bar.maximum() - 2
+            first, self._text = self._text is None, text
+            self.view.setPlainText(text)
+            if self.scroll_to_end and (first or at_end):
+                bar.setValue(bar.maximum())
+            else:  # a reload keeps the place the user scrolled to
+                bar.setValue(min(position, bar.maximum()))
         if self._reload_pending:
             self.reload()
 
