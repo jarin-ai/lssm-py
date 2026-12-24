@@ -49,7 +49,6 @@ class Paths:
     config_dir: Path
     config_file: Path
     scripts_config_file: Path
-    log_dir: Path
     log_file: Path
     prefs_file: Path
 
@@ -93,15 +92,13 @@ def resolve_paths(config: str | None = None,
         # Default scripts.conf lives next to the (possibly overridden) services.conf.
         scripts_file = config_file.parent / "scripts.conf"
 
-    log_dir = home / ".local" / "share" / "service_manager"
-    log_file = Path(log) if log else log_dir / "service_manager.log"
+    log_file = Path(log) if log else home / ".local" / "share" / "service_manager" / "service_manager.log"
 
     return Paths(
         real_home=home,
         config_dir=config_dir,
         config_file=config_file,
         scripts_config_file=scripts_file,
-        log_dir=log_dir,
         log_file=log_file,
         # GUI settings live next to services.conf, like scripts.conf.
         prefs_file=config_file.parent / PREFS_FILENAME,

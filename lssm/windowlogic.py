@@ -302,7 +302,7 @@ class MainWindowLogic:
             existing.present()
             existing.start()
             return
-        runner = self.ScriptRunner(self, to_run, self.scripts, self._on_script_finished,
+        runner = self.ScriptRunner(self, to_run, self._on_script_finished,
                                    self.is_script_running, as_admin=as_admin)
         self._run_dialogs[script.name] = runner
 

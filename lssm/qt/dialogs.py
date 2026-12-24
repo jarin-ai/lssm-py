@@ -71,8 +71,7 @@ def esc(text: str) -> str:
 
 
 def confirm(parent: QtWidgets.QWidget, title: str, body_html: str, accept_label: str,
-            on_accept: Callable[[], None] | None = None, on_cancel: Callable[[], None] | None = None,
-            destructive: bool = True) -> bool:
+            on_accept: Callable[[], None] | None = None, on_cancel: Callable[[], None] | None = None) -> bool:
     """Ask a yes/no question; calls ``on_accept`` or ``on_cancel`` once answered.
 
     Same arguments as the GTK ``confirm``.  The box is modal, so the callback
@@ -86,8 +85,7 @@ def confirm(parent: QtWidgets.QWidget, title: str, body_html: str, accept_label:
     box.setTextFormat(Qt.TextFormat.RichText)
     cancel = box.addButton(QtWidgets.QMessageBox.StandardButton.Cancel)
     accept = box.addButton(mnemonic(accept_label), QtWidgets.QMessageBox.ButtonRole.AcceptRole)
-    if destructive:
-        accept.setIcon(icon(("edit-delete", "process-stop"), SP.SP_DialogDiscardButton))
+    accept.setIcon(icon(("edit-delete", "process-stop"), SP.SP_DialogDiscardButton))
     box.setDefaultButton(cancel)
     box.setEscapeButton(cancel)
     box.exec()
@@ -637,7 +635,7 @@ class ScriptRunDialog(ScriptRunLogic, QtWidgets.QDialog):
     appears in the terminal.
     """
 
-    def __init__(self, parent: QtWidgets.QWidget, script: Script, store: ScriptStore,
+    def __init__(self, parent: QtWidgets.QWidget, script: Script,
                  on_finished: Callable[[Script, int | None, str, bool], None],
                  is_running: Callable[[str], bool] | None = None,
                  as_admin: bool = False) -> None:
@@ -645,7 +643,6 @@ class ScriptRunDialog(ScriptRunLogic, QtWidgets.QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.resize(900, 560)
         self._init_run(script, on_finished, is_running, as_admin)
-        self.store = store
 
         self.again_btn = QtWidgets.QPushButton("Run &Again")
         self.again_btn.setIcon(icon("media-playback-start", SP.SP_MediaPlay))

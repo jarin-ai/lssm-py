@@ -28,11 +28,9 @@ else:
 if API == "PyQt6":
     Signal = QtCore.pyqtSignal
     QT_VERSION = QtCore.QT_VERSION_STR
-    BINDING_VERSION = QtCore.PYQT_VERSION_STR
 else:
     Signal = QtCore.Signal
     QT_VERSION = QtCore.qVersion()
-    BINDING_VERSION = importlib.import_module(API).__version__
 
 Qt = QtCore.Qt
 
@@ -40,8 +38,3 @@ Qt = QtCore.Qt
 def enum_value(member) -> int:
     """Integer value of a Qt enum member (plain ``Enum`` in one binding, ``IntEnum`` in the other)."""
     return getattr(member, "value", member)
-
-
-def qt_version_at_least(major: int, minor: int) -> bool:
-    parts = tuple(int(p) for p in QT_VERSION.split(".")[:2])
-    return parts >= (major, minor)

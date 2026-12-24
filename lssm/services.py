@@ -312,17 +312,8 @@ class ServiceStore:
     def load_pinned(self) -> None:
         self.pinned = self.read_pinned()
 
-    def load(self) -> None:
-        """Reload the unit list and the pinned config (no metadata)."""
-        self.system = list_unit_files()
-        self.load_pinned()
-
     def all_names(self) -> list[str]:
         return merge_names(self.pinned, self.system)
-
-    def refresh(self) -> None:
-        """Re-query systemd metadata and process metrics for all services."""
-        self.info = query_services(self.all_names(), self.info)
 
     def get(self, name: str) -> ServiceInfo:
         return self.info.get(name) or ServiceInfo(name)

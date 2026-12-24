@@ -1000,7 +1000,7 @@ if __name__ == "__main__":
 class FakeRunner:
     """A run window: records what the shared logic asks of it."""
 
-    def __init__(self, parent, script, store, on_finished, is_running, as_admin=False) -> None:
+    def __init__(self, parent, script, on_finished, is_running, as_admin=False) -> None:
         self.script, self.as_admin, self.on_finished = script, as_admin, on_finished
         self.running = True  # starts on creation, like the real windows
         self.calls: list = ["start"]
@@ -1406,7 +1406,7 @@ class WindowLogicTests(TmpDirTest):
         win.selected_script_name_value = "b"
         win.on_script_run()
         old = win._run_dialogs["b"]
-        win._run_dialogs["b"] = newer = FakeRunner(win, Script("b", "/b.sh"), None, None, None)
+        win._run_dialogs["b"] = newer = FakeRunner(win, Script("b", "/b.sh"), None, None)
         old.close()  # an older window of the same entry must not drop the newer one
         self.assertIs(win._run_dialogs["b"], newer)
         win._run_dialogs["b"] = old

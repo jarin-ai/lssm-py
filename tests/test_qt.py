@@ -39,7 +39,7 @@ class ScriptRunTests(unittest.TestCase):
         if text is not None:
             path.write_text(text)
         dialog = dialogs.ScriptRunDialog(
-            None, Script("a", str(path)), None,
+            None, Script("a", str(path)),
             lambda script, code, note, as_admin: self.finished.append((code, note)), **kwargs)
         self.addCleanup(dialog.terminate)
         return dialog

@@ -57,8 +57,7 @@ def run_in_thread(work: Callable[[], object], done: Callable[[object, BaseExcept
 
 
 def confirm(parent: Gtk.Window, title: str, body: str, accept_label: str,
-            on_accept: Callable[[], None], on_cancel: Callable[[], None] | None = None,
-            destructive: bool = True) -> Gtk.Window:
+            on_accept: Callable[[], None], on_cancel: Callable[[], None] | None = None) -> Gtk.Window:
     """Ask a yes/no question; calls ``on_accept`` or ``on_cancel`` once answered."""
     dialog = Gtk.MessageDialog(
         transient_for=parent, modal=True, message_type=Gtk.MessageType.QUESTION,
@@ -67,7 +66,7 @@ def confirm(parent: Gtk.Window, title: str, body: str, accept_label: str,
     )
     dialog.add_button("_Cancel", Gtk.ResponseType.CANCEL)
     accept = dialog.add_button(accept_label, Gtk.ResponseType.ACCEPT)
-    accept.add_css_class("destructive-action" if destructive else "suggested-action")
+    accept.add_css_class("destructive-action")
     dialog.set_default_response(Gtk.ResponseType.CANCEL)
     answered = False
 
@@ -420,14 +419,6 @@ class ScriptEditDialog:
 # Script runner
 # ---------------------------------------------------------------------------
 
-def _exit_code(wait_status: int) -> int:
-    try:
-        code = os.waitstatus_to_exitcode(wait_status)
-    except ValueError:
-        return wait_status
-    return 128 - code if code < 0 else code  # signals reported like bash (128+N)
-
-
 # Without VTE, output is read by a thread and shown by one pending main-loop
 # callback at a time.  The reader pauses once this much text is waiting, so a
 # script printing without pause neither floods the main loop nor eats memory.
@@ -446,12 +437,11 @@ class ScriptRunDialog(ScriptRunLogic):
     appears in the embedded terminal.
     """
 
-    def __init__(self, parent: Gtk.Window, script: Script, store: ScriptStore,
+    def __init__(self, parent: Gtk.Window, script: Script,
                  on_finished: Callable[[Script, int | None, str, bool], None],
                  is_running: Callable[[str], bool] | None = None,
                  as_admin: bool = False) -> None:
         self._init_run(script, on_finished, is_running, as_admin)
-        self.store = store
         self.pid: int | None = None
         self._proc: subprocess.Popen | None = None
         self._closed = False
@@ -582,7 +572,7 @@ class ScriptRunDialog(ScriptRunLogic):
             self._signal_stop(pid)
 
     def _on_child_exited(self, _terminal, status: int) -> None:
-        self._finish(_exit_code(status))
+        self._finish(exit_code_from_returncode(os.waitstatus_to_exitcode(status)))
 
     def _pump_output(self, proc: subprocess.Popen) -> None:
         """Reader thread (no VTE): pass output to the main loop, then the exit code."""
