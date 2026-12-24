@@ -21,7 +21,7 @@ from lssm.scripts import (ElevationError, Script, ScriptStore, build_run_argv, i
                           terminate_process_group)
 from lssm.services import ActionResult, ServiceInfo, ServiceStore, parse_show_output, past_tense
 from lssm.termtext import TerminalText
-from lssm.uicommon import (TERMINATED_NOTE, accel_label, classify_log_line, script_edit_hints,
+from lssm.uicommon import (TERMINATED_NOTE, accel_label, classify_log_line, metric_texts, script_edit_hints,
                            script_result_banner, script_result_status, scripts_count_text,
                            service_action_cancelled, service_action_question, service_action_result,
                            service_action_running, services_count_text, services_empty_text,
@@ -98,38 +98,52 @@ class ServiceParsingTests(unittest.TestCase):
         with mock.patch.object(services, "_run", return_value=completed(out)):
             self.assertEqual(services.list_unit_files(), ["cron", "ssh"])
 
+    def query(self, show: str, names: list[str], previous=None) -> dict[str, ServiceInfo]:
+        with mock.patch.object(services, "_run", return_value=completed(show)), \
+                mock.patch.object(services.time, "sleep") as self.sleep:
+            return services.query_services(names, previous)
+
     def test_query_services_with_metrics(self) -> None:
         show = ("Id=cron.service\nActiveState=active\nUnitFileState=enabled\n"
-                "Description=Cron\nMainPID=42\n\n"
+                "Description=Cron\nMainPID=42\nMemoryCurrent=2097152\nCPUUsageNSec=3000000000\n\n"
+                "Id=done.service\nActiveState=active\nMainPID=0\n"
+                "MemoryCurrent=18446744073709551615\nCPUUsageNSec=5000\n\n"
                 "Id=ssh.service\nActiveState=inactive\nUnitFileState=disabled\n"
-                "Description=SSH\nMainPID=0\n")
-        ps = "   42  1.5  2048\n"
-
-        def fake_run(cmd, timeout=60):
-            return completed(show if cmd[0] == "systemctl" else ps)
-
-        with mock.patch.object(services, "_run", side_effect=fake_run):
-            info = services.query_services(["cron", "ssh", "ghost"])
+                "Description=SSH\nMainPID=0\nMemoryCurrent=[not set]\nCPUUsageNSec=[not set]\n")
+        info = self.query(show, ["cron", "done", "ssh", "ghost"])
+        self.sleep.assert_called_once()  # nothing to compare with yet: two samples
         self.assertEqual(info["cron"].active, "active")
         self.assertEqual(info["cron"].pid, 42)
-        self.assertAlmostEqual(info["cron"].cpu, 1.5)
-        self.assertAlmostEqual(info["cron"].mem_mb, 2.0)
+        self.assertEqual(info["cron"].cpu, 0.0)
+        self.assertEqual(info["cron"].mem_mb, 2.0)
         self.assertFalse(info["ssh"].is_enabled)
         self.assertEqual(info["ghost"].active, "unknown")
+        for name in ("done", "ssh", "ghost"):
+            self.assertFalse(info[name].is_running, name)
+            self.assertEqual((info[name].cpu, info[name].mem_mb), (None, None), name)
+
+    def test_cpu_is_measured_since_the_previous_query(self) -> None:
+        show = ("Id=cron.service\nMainPID=42\nCPUUsageNSec=3000000000\n\n"
+                "Id=ssh.service\nMainPID=43\nCPUUsageNSec=1000000000\n\n"
+                "Id=new.service\nMainPID=44\nCPUUsageNSec=1000000000\n")
+        previous = {"cron": ServiceInfo("cron", cpu_ns=2_000_000_000, sampled_at=100.0),
+                    "ssh": ServiceInfo("ssh", cpu_ns=9_000_000_000, sampled_at=100.0)}
+        with mock.patch.object(services.time, "monotonic", return_value=104.0):
+            info = self.query(show, ["cron", "ssh", "new"], previous)
+        self.sleep.assert_not_called()
+        self.assertAlmostEqual(info["cron"].cpu, 25.0)  # 1 s of CPU time in 4 s
+        self.assertAlmostEqual(info["ssh"].cpu, 25.0)   # restarted: the counter began again
+        self.assertIsNone(info["new"].cpu)
 
     def test_query_services_alias(self) -> None:
         # ``systemctl show syslog`` reports the unit it is an alias of.
         show = ("Id=rsyslog.service\nNames=rsyslog.service syslog.service\nActiveState=active\n"
-                "UnitFileState=enabled\nDescription=System Logging Service\nMainPID=7\n")
-
-        def fake_run(cmd, timeout=60):
-            return completed(show if cmd[0] == "systemctl" else "    7  0.0  1024\n")
-
-        with mock.patch.object(services, "_run", side_effect=fake_run):
-            info = services.query_services(["syslog"])
+                "UnitFileState=enabled\nDescription=System Logging Service\nMainPID=7\n"
+                "MemoryCurrent=1048576\n")
+        info = self.query(show, ["syslog"])
         self.assertEqual(info["syslog"].active, "active")
         self.assertEqual(info["syslog"].description, "System Logging Service")
-        self.assertAlmostEqual(info["syslog"].mem_mb, 1.0)
+        self.assertEqual(info["syslog"].mem_mb, 1.0)
 
     def test_a_failing_systemctl_is_an_error(self) -> None:
         for query in (services.list_unit_files, lambda: services.query_services(["cron"])):
@@ -144,7 +158,8 @@ class ServiceParsingTests(unittest.TestCase):
     def test_an_incomplete_answer_is_used(self) -> None:
         with mock.patch.object(services, "_run",
                                return_value=completed("Id=cron.service\nActiveState=active\n", rc=1)):
-            self.assertEqual(services.query_services(["cron"])["cron"].active, "active")
+            info = services.query_services(["cron"], {"cron": ServiceInfo("cron")})
+        self.assertEqual(info["cron"].active, "active")
 
     def test_invalid_names_do_not_hide_the_other_services(self) -> None:
         calls = []
@@ -156,7 +171,7 @@ class ServiceParsingTests(unittest.TestCase):
         # systemctl gives up at the first name that cannot be a unit.
         bad = ["foo@", "foo@.timer", "@x", "x" * 300]
         with mock.patch.object(services, "_run", side_effect=fake_run):
-            info = services.query_services([*bad, "-Hhost", "cron", "getty@tty1"])
+            info = services.query_services([*bad, "-Hhost", "cron", "getty@tty1"], {"x": ServiceInfo("x")})
         command = calls[0]
         self.assertEqual(command[command.index("--") + 1:], ["-Hhost", "cron", "getty@tty1"])
         self.assertEqual(info["cron"].active, "active")
@@ -203,8 +218,9 @@ class RefresherTests(TmpDirTest):
         self.queried: list[list[str]] = []
         self.units = ["cron", "ssh"]
 
-        def query(names):
+        def query(names, previous):
             self.queried.append(list(names))
+            self.assertIs(previous, self.store.info)  # CPU use is measured from the last result
             return {n: ServiceInfo(n, active="active") for n in names}
 
         for patch in (mock.patch.object(services, "query_services", side_effect=query),
@@ -893,6 +909,11 @@ class MessageTests(TmpDirTest):
         self.assertEqual(services_count_text(2, 1, "ssh"), "2 services · 1 pinned · filter “ssh”")
         self.assertEqual(scripts_count_text(1, 4, "back"), "1 of 4 scripts · filter “back”")
         self.assertEqual(scripts_count_text(4, 4), "4 of 4 scripts")
+
+    def test_metric_texts(self) -> None:
+        self.assertEqual(metric_texts(ServiceInfo("a", pid=7, cpu=1.25, mem_mb=2.0)), ("1.2 %", "2.0 MB", "7"))
+        self.assertEqual(metric_texts(ServiceInfo("a", mem_mb=2.0)), ("–", "2.0 MB", "–"))  # no main process
+        self.assertEqual(metric_texts(ServiceInfo("a", active="active")), ("", "", ""))
 
     def test_services_empty_text(self) -> None:
         self.assertEqual(services_empty_text("web")[0], "No Matching Services")

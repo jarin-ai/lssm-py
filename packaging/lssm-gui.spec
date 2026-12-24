@@ -17,7 +17,6 @@ BuildRequires:  desktop-file-utils
 
 Requires:       python3 >= 3.10
 Requires:       systemd
-Requires:       procps-ng
 # Either GUI toolkit is enough; GTK 4 comes first so it is the default pick.
 Requires:       ((python3-gobject and gtk4) or python3-pyqt6 or python3-pyside6)
 # Interactive script runs in the GTK frontend.

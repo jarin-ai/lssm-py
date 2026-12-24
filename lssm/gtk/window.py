@@ -18,7 +18,7 @@ from ..refresh import ServiceRefresher  # noqa: E402
 from ..scripts import Script, ScriptStore  # noqa: E402
 from ..services import ServiceStore  # noqa: E402
 from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, UNIT_COLORS,  # noqa: E402
-                        active_color, scripts_count_text, services_count_text, services_empty_text)
+                        active_color, metric_texts, scripts_count_text, services_count_text, services_empty_text)
 from ..windowlogic import MainWindowLogic  # noqa: E402
 from . import dialogs  # noqa: E402
 
@@ -679,18 +679,17 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         color = UNIT_COLORS.get(info.unit)
         self._styled(label, selected, info.unit, color, alpha=None if color else 55)
 
-    def _metric_cell(self, label: Gtk.Label, row: ListRow, fmt: Callable) -> None:
-        info = None if row.separator else self.services.get(row.name)
-        label.set_text(fmt(info) if info is not None and info.pid else "")
+    def _metric_cell(self, label: Gtk.Label, row: ListRow, index: int) -> None:
+        label.set_text("" if row.separator else metric_texts(self.services.get(row.name))[index])
 
     def _cell_cpu(self, label: Gtk.Label, row: ListRow, _selected: bool) -> None:
-        self._metric_cell(label, row, lambda i: f"{i.cpu:.1f} %")
+        self._metric_cell(label, row, 0)
 
     def _cell_mem(self, label: Gtk.Label, row: ListRow, _selected: bool) -> None:
-        self._metric_cell(label, row, lambda i: f"{i.mem_mb:.1f} MB")
+        self._metric_cell(label, row, 1)
 
     def _cell_pid(self, label: Gtk.Label, row: ListRow, _selected: bool) -> None:
-        self._metric_cell(label, row, lambda i: str(i.pid))
+        self._metric_cell(label, row, 2)
 
     def _cell_desc(self, label: Gtk.Label, row: ListRow, selected: bool) -> None:
         if row.separator:
@@ -827,14 +826,15 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
             self.d_badges.set_markup(
                 f"<span foreground='{a_col}'>● {esc(info.active)}</span>    "
                 f"<span foreground='{u_col}'>{esc(info.unit)}</span>")
-            if info.pid:
+            if info.is_running:
+                cpu, memory, pid = metric_texts(info)
                 _set_label_markup(
                     self.d_metrics,
-                    f"<span alpha='70%'>CPU</span> {info.cpu:.1f} %   "
-                    f"<span alpha='70%'>Memory</span> {info.mem_mb:.1f} MB   "
-                    f"<span alpha='70%'>PID</span> {info.pid}")
+                    f"<span alpha='70%'>CPU</span> {cpu}   "
+                    f"<span alpha='70%'>Memory</span> {memory}   "
+                    f"<span alpha='70%'>PID</span> {pid}")
             else:
-                _set_label_markup(self.d_metrics, "<span alpha='60%'>No main process</span>")
+                _set_label_markup(self.d_metrics, "<span alpha='60%'>Not running</span>")
         self._update_actions()
 
     # ------------------------------------------------------------------

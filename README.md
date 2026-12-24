@@ -30,7 +30,7 @@ A desktop app (Python, **GTK 4 or Qt 6**) for monitoring, managing, and inspecti
 | Service list | Enabled and disabled non-template `.service` units, with pinned services on top | Same. Pinned services are sorted alphabetically, marked with a pin icon, and separated from the rest by a labeled divider row |
 | Service actions | Start/stop, restart, enable/disable through `systemctl`, or `sudo systemctl` when not root | Same buttons in the bottom action bar and in the right-click menu. Privileges come from polkit (your desktop's password dialog), with a `pkexec` fallback. Runs in the background, so the UI never freezes |
 | Confirmation before `stop` / `disable` | `[y/N]` prompt | Dialog |
-| Live metrics | CPU %, memory, and PID in the info bar (toggle with `d`) | CPU, memory, and PID columns (toggle with `d`), plus a details panel showing description, state, and metrics together. Optional auto-refresh every 5 s |
+| Live metrics | CPU %, memory, and PID in the info bar (toggle with `d`) | CPU, memory, and PID columns (toggle with `d`), plus a details panel showing description, state, and metrics together. They cover the whole service with its child processes: CPU is the use since the last refresh (100 % = one core), memory is what systemd counts, file cache included. Optional auto-refresh every 5 s |
 | Inspection | Modals for `journalctl -u` (last 30 lines) and `systemctl status` | Resizable viewers with reload (F5), adjustable journal line count, a *Follow* mode, and error/warning highlighting |
 | User scripts | Add, remove, and run `.sh` files stored in `scripts.conf` | Add with a file chooser, edit (including rename), remove. Missing files are flagged. Scripts run in an embedded **interactive terminal** (VTE), with the exit code reported and Stop / Run Again buttons. **Run as Admin** (Shift+Enter) runs a script as root through `sudo`, which asks for your password in that terminal |
 | Search | `f`: case-insensitive filter on name and description/path | Search bar (`f`, `/`, Ctrl+F) that filters both views live |
@@ -43,7 +43,7 @@ A desktop app (Python, **GTK 4 or Qt 6**) for monitoring, managing, and inspecti
 
 ## Requirements
 
-- Linux with systemd (`systemctl`, `journalctl`), plus `ps`
+- Linux with systemd (`systemctl`, `journalctl`)
 - Python ≥ 3.10 with **either** PyGObject and GTK 4 (4.0 or newer) **or** a Qt 6 binding (PyQt6 or PySide6). Only the toolkit you use needs to be installed.
 - GTK only, optional but recommended: VTE for GTK 4 (typelib `Vte-3.91`, VTE ≥ 0.70), for interactive script runs. Without it, script output is still streamed, but scripts can't read input. (The Qt frontend doesn't need it; see [GTK or Qt](#gtk-or-qt).)
 - polkit (and `pkexec`), for starting, stopping, enabling, and disabling services as a normal user
@@ -208,7 +208,7 @@ lssm/
   toolkits.py       toolkit names, availability checks, restart command (imports no toolkit)
   prefs.py          GUI settings file (lssm-gui.conf) and theme-variant lookup (no GUI)
   audit.py          audit log (same format as lssm-tui)
-  services.py       systemctl/ps queries, pinned services, actions (no GUI)
+  services.py       systemctl queries, pinned services, actions (no GUI)
   scripts.py        scripts.conf parsing and editing (no GUI)
   uicommon.py       colours, shortcut table, log highlighting shared by both frontends
   termtext.py       terminal output interpreter for the Qt script runner (no GUI)

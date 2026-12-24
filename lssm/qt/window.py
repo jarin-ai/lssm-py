@@ -13,8 +13,8 @@ from ..scripts import Script, ScriptStore
 from ..services import ServiceStore
 from ..toolkits import TOOLKIT_QT, TOOLKITS, is_available, label, request_restart
 from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, SHORTCUTS, STATUS_COLORS,
-                        UNIT_COLORS, accel_label, active_color, scripts_count_text,
-                        services_count_text, services_empty_text, toolkit_change_message)
+                        UNIT_COLORS, accel_label, active_color, metric_texts,
+                        scripts_count_text, services_count_text, services_empty_text, toolkit_change_message)
 from ..windowlogic import MainWindowLogic
 from . import dialogs
 from .compat import API, QT_VERSION, QtCore, QtGui, QtWidgets, Qt, enum_value
@@ -142,13 +142,7 @@ class ServiceModel(QtCore.QAbstractTableModel):
                 return info.unit
             if col == self.C_DESC:
                 return info.description
-            if not info.pid:
-                return ""
-            if col == self.C_CPU:
-                return f"{info.cpu:.1f} %"
-            if col == self.C_MEM:
-                return f"{info.mem_mb:.1f} MB"
-            return str(info.pid)
+            return metric_texts(info)[self.NUMERIC.index(col)]
         if role == R_DECORATION:
             return self.pin_icon if col == self.C_PIN and pinned else None
         if role == R_FOREGROUND:
@@ -830,13 +824,14 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
                 f"<span style='color:{a_col}'>● {esc(info.active)}</span>&nbsp;&nbsp;&nbsp;&nbsp;"
                 f"<span style='color:{u_col}'>{esc(info.unit)}</span>")
             label_col = dim_color(self, 0.7)
-            if info.pid:
+            if info.is_running:
+                cpu, memory, pid = metric_texts(info)
                 self.d_metrics.setText(
-                    f"<span style='color:{label_col}'>CPU</span> {info.cpu:.1f} %&nbsp;&nbsp; "
-                    f"<span style='color:{label_col}'>Memory</span> {info.mem_mb:.1f} MB&nbsp;&nbsp; "
-                    f"<span style='color:{label_col}'>PID</span> {info.pid}")
+                    f"<span style='color:{label_col}'>CPU</span> {cpu}&nbsp;&nbsp; "
+                    f"<span style='color:{label_col}'>Memory</span> {memory}&nbsp;&nbsp; "
+                    f"<span style='color:{label_col}'>PID</span> {pid}")
             else:
-                self.d_metrics.setText(f"<span style='color:{dim}'>No main process</span>")
+                self.d_metrics.setText(f"<span style='color:{dim}'>Not running</span>")
         self._update_actions()
 
     # ------------------------------------------------------------------

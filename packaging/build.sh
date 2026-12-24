@@ -74,7 +74,7 @@ Version: $version-$release
 Architecture: all
 Maintainer: $maintainer
 Installed-Size: $size
-Depends: python3 (>= 3.10), systemd, procps, python3-gi | python3-pyqt6, gir1.2-gtk-4.0 | python3-pyqt6
+Depends: python3 (>= 3.10), systemd, python3-gi | python3-pyqt6, gir1.2-gtk-4.0 | python3-pyqt6
 Recommends: gir1.2-vte-3.91, pkexec | policykit-1, sudo
 Section: admin
 Priority: optional

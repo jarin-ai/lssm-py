@@ -59,6 +59,7 @@ class ServiceRefresher:
         store = self.store
         pinned_snapshot = list(store.pinned)
         system_snapshot = list(store.system)
+        previous = store.info  # replaced as a whole in done(), never changed
 
         def work():
             if reload_units:
@@ -66,7 +67,7 @@ class ServiceRefresher:
                 pinned = store.read_pinned()
             else:
                 system, pinned = system_snapshot, pinned_snapshot
-            return system, services.query_services(services.merge_names(pinned, system))
+            return system, services.query_services(services.merge_names(pinned, system), previous)
 
         def done(res, error: BaseException | None) -> None:
             self.running = False

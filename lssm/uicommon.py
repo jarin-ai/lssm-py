@@ -7,7 +7,7 @@ import re
 from typing import Callable
 
 from .scripts import Script, ScriptStore, invalid_entry_reason
-from .services import TRANSITIONAL_STATES, ActionResult, past_tense
+from .services import TRANSITIONAL_STATES, ActionResult, ServiceInfo, past_tense
 from .toolkits import INSTALL_HINTS, label
 
 AUTO_REFRESH_SECONDS = 5
@@ -80,6 +80,15 @@ def accel_label(accels: str) -> str:
 def active_color(active: str) -> str | None:
     """Colour for an ActiveState, or None for 'inactive'-like states."""
     return ACTIVE_COLORS.get(active, C_WARN if active in TRANSITIONAL_STATES else None)
+
+
+def metric_texts(info: ServiceInfo) -> tuple[str, str, str]:
+    """(CPU, memory, PID) as shown for a service; empty when it is not running."""
+    if not info.is_running:
+        return "", "", ""
+    return ("–" if info.cpu is None else f"{info.cpu:.1f} %",
+            "–" if info.mem_mb is None else f"{info.mem_mb:.1f} MB",
+            str(info.pid) if info.pid else "–")
 
 
 _LOG_ERROR_RE = re.compile(r"\b(error|failed|failure|fatal|critical|denied|panic)\b", re.I)

@@ -11,14 +11,19 @@ import os
 import re
 import shutil
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Mapping
 
 from . import fsutil
 from .audit import AuditLog
 
 # ActiveState values and UnitFileState values are used by the UI for colouring.
 TRANSITIONAL_STATES = {"activating", "reloading", "deactivating"}
+
+# How long the first query watches the CPU counters (later ones compare with the query before).
+CPU_SAMPLE_SECONDS = 0.5
 
 
 @dataclass
@@ -28,13 +33,21 @@ class ServiceInfo:
     unit: str = "unknown"
     description: str = "Service metadata unavailable"
     pid: int = 0
-    cpu: float = 0.0
-    mem_mb: float = 0.0
+    # Of the whole service, child processes included; None: not running or not known.
+    cpu: float | None = None  # percent of one core since the previous query
+    mem_mb: float | None = None
+    cpu_ns: int | None = None  # CPU time used so far, read at time.monotonic() == sampled_at
+    sampled_at: float = 0.0
 
     @property
     def is_active(self) -> bool:
         """Running or on the way there: it can be stopped rather than started."""
         return self.active in ("active", "activating", "reloading")
+
+    @property
+    def is_running(self) -> bool:
+        """Has processes (an "active" service may have finished: "active (exited)")."""
+        return self.pid > 0 or self.mem_mb is not None
 
     @property
     def is_enabled(self) -> bool:
@@ -72,7 +85,7 @@ def strip_service_suffix(name: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# systemctl / ps queries
+# systemctl queries
 # ---------------------------------------------------------------------------
 
 def list_unit_files() -> list[str]:
@@ -112,14 +125,21 @@ def parse_show_output(text: str) -> list[dict[str, str]]:
     return blocks
 
 
+def _number(block: dict[str, str], key: str) -> int | None:
+    """A numeric property; None for "[not set]", which older systemd shows as 2^64-1."""
+    value = block.get(key, "")
+    return int(value) if value.isdecimal() and int(value) < 2**64 - 1 else None
+
+
 def _apply_show_block(info: ServiceInfo, block: dict[str, str]) -> None:
     info.active = block.get("ActiveState") or "inactive"
     info.unit = block.get("UnitFileState") or "disabled"
     info.description = block.get("Description") or "No description available"
-    try:
-        info.pid = int(block.get("MainPID") or 0)
-    except ValueError:
-        info.pid = 0
+    info.pid = _number(block, "MainPID") or 0
+    memory = _number(block, "MemoryCurrent")
+    info.mem_mb = None if memory is None else memory / 1024**2
+    if info.is_running:  # systemd keeps the CPU time of a finished service
+        info.cpu_ns = _number(block, "CPUUsageNSec")
 
 
 # Templates ("foo@") and names without a prefix ("@x") are no units that can be queried.
@@ -132,11 +152,9 @@ def _is_queryable(name: str) -> bool:
     return 0 < len(name) <= _MAX_NAME and not _NOT_A_UNIT.search(name)
 
 
-def query_services(names: list[str]) -> dict[str, ServiceInfo]:
-    """Batched ``systemctl show`` + ``ps`` metrics for the given services."""
+def _read_services(names: list[str]) -> dict[str, ServiceInfo]:
+    """Batched ``systemctl show`` for the given services (all but the CPU percentage)."""
     infos = {name: ServiceInfo(name) for name in names}
-    if not names:
-        return infos
 
     lookup: dict[str, str] = {}
     for name in names:
@@ -144,8 +162,10 @@ def query_services(names: list[str]) -> dict[str, ServiceInfo]:
         lookup[strip_service_suffix(name)] = name
 
     out = _query(["systemctl", "show",
-                  "--property=Id,Names,ActiveState,UnitFileState,Description,MainPID",
+                  "--property=Id,Names,ActiveState,UnitFileState,Description,MainPID,"
+                  "MemoryCurrent,CPUUsageNSec",
                   "--", *filter(_is_queryable, names)])
+    sampled_at = time.monotonic()
 
     for block in parse_show_output(out):
         unit_id = block.get("Id", "")
@@ -158,31 +178,35 @@ def query_services(names: list[str]) -> dict[str, ServiceInfo]:
                    for svc in (lookup.get(n), lookup.get(strip_service_suffix(n))) if svc}
         for svc in matched:
             _apply_show_block(infos[svc], block)
+            infos[svc].sampled_at = sampled_at
 
-    pid_map: dict[int, list[str]] = {}
-    for info in infos.values():
-        if info.pid > 0:
-            pid_map.setdefault(info.pid, []).append(info.name)
+    return infos
 
-    if pid_map:
-        try:
-            ps_out = _run(["ps", "-o", "pid=,%cpu=,rss=", "-p",
-                           ",".join(str(p) for p in pid_map)]).stdout
-        except (OSError, subprocess.SubprocessError):
-            ps_out = ""
-        for line in ps_out.splitlines():
-            parts = line.split()
-            if len(parts) < 3 or not parts[0].isdigit():
-                continue
-            pid = int(parts[0])
-            try:
-                cpu = float(parts[1])
-            except ValueError:
-                cpu = 0.0
-            rss_kb = int(parts[2]) if parts[2].isdigit() else 0
-            for svc in pid_map.get(pid, []):
-                infos[svc].cpu = cpu
-                infos[svc].mem_mb = rss_kb / 1024.0
+
+def _cpu_percent(before: ServiceInfo | None, now: ServiceInfo) -> float | None:
+    """CPU use between two samples of a service (100 = one core); None if one is missing."""
+    if before is None or before.cpu_ns is None or now.cpu_ns is None:
+        return None
+    # The counter starts again from zero when the service is restarted.
+    used = now.cpu_ns - before.cpu_ns if now.cpu_ns >= before.cpu_ns else now.cpu_ns
+    return used / 1e7 / max(now.sampled_at - before.sampled_at, 0.001)
+
+
+def query_services(names: list[str],
+                   previous: Mapping[str, ServiceInfo] | None = None) -> dict[str, ServiceInfo]:
+    """State, memory and CPU use of the given services.
+
+    CPU use is measured since ``previous``, the result of the last query.
+    Without one, it is measured over ``CPU_SAMPLE_SECONDS`` now.
+    """
+    if not names:
+        return {}
+    if not previous:
+        previous = _read_services(names)
+        time.sleep(CPU_SAMPLE_SECONDS)
+    infos = _read_services(names)
+    for name, info in infos.items():
+        info.cpu = _cpu_percent(previous.get(name), info)
     return infos
 
 
@@ -298,7 +322,7 @@ class ServiceStore:
 
     def refresh(self) -> None:
         """Re-query systemd metadata and process metrics for all services."""
-        self.info = query_services(self.all_names())
+        self.info = query_services(self.all_names(), self.info)
 
     def get(self, name: str) -> ServiceInfo:
         return self.info.get(name) or ServiceInfo(name)
