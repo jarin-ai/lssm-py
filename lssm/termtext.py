@@ -13,7 +13,10 @@ from __future__ import annotations
 import re
 
 _NORMAL, _ESC, _CSI, _OSC, _OSC_ESC, _CHARSET = range(6)
-_PLAIN_RUN = re.compile(r"[^\x00-\x1f\x7f]+")
+# Longer lines are broken here: the unfinished line is redrawn on every output,
+# which would freeze the window for a script that prints without line breaks.
+_MAX_COLS = 4096
+_PLAIN_RUN = re.compile(r"[^\x00-\x1f\x7f]{1,%d}" % _MAX_COLS)
 _TAB = 8
 
 
@@ -47,11 +50,11 @@ class TerminalText:
             else:
                 self.line = ""
         elif final == "C":
-            self.col += max(n, 1)
+            self.col = min(self.col + max(n, 1), _MAX_COLS)
         elif final == "D":
             self.col = max(0, self.col - max(n, 1))
         elif final == "G":
-            self.col = max(0, n - 1)
+            self.col = min(max(0, n - 1), _MAX_COLS)
         # Everything else (colours, screen clearing, cursor addressing) is ignored.
 
     # -- input --------------------------------------------------------------
@@ -63,6 +66,9 @@ class TerminalText:
             if self._state == _NORMAL:
                 m = _PLAIN_RUN.match(text, i)
                 if m:
+                    if self.col >= _MAX_COLS:
+                        done.append(self.line)
+                        self.line, self.col = "", 0
                     self._put(m.group())
                     i = m.end()
                     continue
@@ -77,7 +83,7 @@ class TerminalText:
                     self.col = 0
                 elif ch == "\b":
                     self.col = max(0, self.col - 1)
-                elif ch == "\t":
+                elif ch == "\t" and self.col < _MAX_COLS:
                     self._put(" " * (_TAB - self.col % _TAB))
                 elif ch == "\x1b":
                     self._state = _ESC

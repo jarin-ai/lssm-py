@@ -982,6 +982,16 @@ class TerminalTextTests(unittest.TestCase):
         self.assertEqual(self.feed("progress 10%\r\x1b[Kdone"), ([], "done"))
         self.assertEqual(self.feed("abcdef\x1b[3D\x1b[K"), ([], "abc"))
 
+    def test_long_lines_are_broken(self) -> None:
+        done, line = self.feed("x" * 10000)
+        self.assertEqual("".join(done) + line, "x" * 10000)  # nothing is lost
+        self.assertEqual([len(part) for part in done], [4096, 4096])
+        self.assertEqual(self.feed("x" * 4096 + "\n"), (["x" * 4096], ""))  # no extra empty line
+        for move in ("\x1b[999999999C", "\x1b[999999999G"):
+            done, line = self.feed(move + "x")
+            self.assertEqual((len(done), line), (1, "x"))
+        self.assertEqual(len(self.feed("\t" * 10000)[1]), 4096)
+
 
 if __name__ == "__main__":
     unittest.main()
