@@ -33,7 +33,8 @@ class ServiceInfo:
 
     @property
     def is_active(self) -> bool:
-        return self.active == "active"
+        """Running or on the way there: it can be stopped rather than started."""
+        return self.active in ("active", "activating", "reloading")
 
     @property
     def is_enabled(self) -> bool:

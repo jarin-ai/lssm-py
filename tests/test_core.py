@@ -153,6 +153,13 @@ class ServiceParsingTests(unittest.TestCase):
         for call in run.call_args_list:
             self.assertEqual(call.args[0][-2:], ["--", "-Hhost"])
 
+    def test_starting_services_can_be_stopped(self) -> None:
+        # A service that keeps crashing is "activating" most of the time.
+        for state in ("active", "activating", "reloading"):
+            self.assertTrue(ServiceInfo("x", active=state).is_active, state)
+        for state in ("inactive", "failed", "deactivating", "unknown"):
+            self.assertFalse(ServiceInfo("x", active=state).is_active, state)
+
     def test_past_tense(self) -> None:
         self.assertEqual(past_tense("stop"), "stopped")
         self.assertEqual(past_tense("restart"), "restarted")
