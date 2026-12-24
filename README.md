@@ -97,14 +97,14 @@ python3 -m lssm
 
 The version comes from `__version__` in `lssm/__init__.py`. `PKG_RELEASE` and `MAINTAINER` (`Name <email>`, the default comes from `git config`) override the package revision and the `.deb` maintainer. The RPM build also runs the unit tests. Build the RPM on Fedora to get precompiled bytecode; on other hosts the package works the same but compiles at each start.
 
-Install with:
+Install with (`<version>` is the one you built):
 
 ```bash
-sudo apt install ./dist/lssm-gui_0.1.0-1_all.deb
+sudo apt install ./dist/lssm-gui_<version>-1_all.deb
 ```
 
 ```bash
-sudo dnf install ./dist/lssm-gui-0.1.0-1.noarch.rpm
+sudo dnf install ./dist/lssm-gui-<version>-1.noarch.rpm
 ```
 
 Both packages pull in the GTK frontend by default. Use `sudo apt install python3-pyqt6` or `sudo dnf install python3-pyqt6` to add Qt. Uninstall with `sudo apt remove lssm-gui` or `sudo dnf remove lssm-gui`.
@@ -207,10 +207,14 @@ lssm/
   config.py         CLI parsing and config/log path resolution
   toolkits.py       toolkit names, availability checks, restart command (imports no toolkit)
   prefs.py          GUI settings file (lssm-gui.conf) and theme-variant lookup (no GUI)
+  fsutil.py         reads and safely replaces config files; keeps them owned by the user under sudo
   audit.py          audit log (same format as lssm-tui)
   services.py       systemctl queries, pinned services, actions (no GUI)
+  refresh.py        queue for the background service queries (no GUI)
   scripts.py        scripts.conf parsing and editing (no GUI)
-  uicommon.py       colours, shortcut table, log highlighting shared by both frontends
+  windowlogic.py    main window behaviour shared by both frontends
+  runlogic.py       script run window behaviour shared by both frontends
+  uicommon.py       colours, shortcut table, messages, log highlighting shared by both frontends
   termtext.py       terminal output interpreter for the Qt script runner (no GUI)
   gtk/app.py        Gtk.Application: accelerators, CSS, shortcuts, about
   gtk/window.py     main window (services and scripts views)
@@ -221,7 +225,9 @@ lssm/
   qt/window.py      main window (services and scripts views)
   qt/dialogs.py     confirm, log/status viewer, script editor, pty script runner
   qt/theme.py       applies the light / dark / system theme to Qt
-tests/test_core.py  unit tests for the non-GUI core
+tests/
+  test_core.py      unit tests for the non-GUI core
+  test_qt.py        runs scripts in the real Qt window, without a display (skipped without Qt)
 ```
 
 Tests:

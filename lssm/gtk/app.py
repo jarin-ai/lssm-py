@@ -174,6 +174,6 @@ class Application(Gtk.Application):
                 f"Audit log: {paths.log_file}"
                 + (" (disabled)" if self.options.no_log else "")
             ),
-            license_type=Gtk.License.UNKNOWN,
+            license_type=Gtk.License.MIT_X11,
         )
         about.present()
