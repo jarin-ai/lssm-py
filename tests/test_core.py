@@ -308,6 +308,14 @@ class ServiceStoreTests(TmpDirTest):
         actions = [line.split('ACTION="')[1].split('"')[0] for line in self.log_lines()]
         self.assertEqual(actions, ["ADD_CONFIG", "REMOVE_CONFIG"])
 
+    def test_failed_save_leaves_the_pins_unchanged(self) -> None:
+        store = self.make_store()
+        with mock.patch.object(fsutil, "write_text", side_effect=PermissionError("denied")):
+            for change in (lambda: store.pin("zram"), lambda: store.unpin("ssh")):
+                with self.assertRaises(PermissionError):
+                    change()
+        self.assertEqual(store.pinned, ["Cron", "ssh"])
+
 
 class ScriptTests(TmpDirTest):
     def test_parse(self) -> None:
@@ -339,6 +347,17 @@ class ScriptTests(TmpDirTest):
         self.assertIn("Removed", store.remove("b"))
         self.assertIn("not found", store.remove("b"))
         self.assertEqual(store.filtered(""), [])
+
+    def test_failed_save_leaves_the_scripts_unchanged(self) -> None:
+        store = ScriptStore(self.tmp / "scripts.conf", self.audit)
+        store.add_or_update("a", "/a.sh")
+        with mock.patch.object(fsutil, "write_text", side_effect=PermissionError("denied")):
+            for change in (lambda: store.add_or_update("b", "/b.sh"),
+                           lambda: store.add_or_update("c", "/c.sh", old_name="a"),
+                           lambda: store.remove("a")):
+                with self.assertRaises(PermissionError):
+                    change()
+        self.assertEqual(store.scripts, [Script("a", "/a.sh")])
 
     def test_invalid_names(self) -> None:
         self.assertIsNone(invalid_name_reason("backup"))

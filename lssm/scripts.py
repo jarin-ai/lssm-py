@@ -150,9 +150,10 @@ class ScriptStore:
             text = ""
         self.scripts = parse_scripts(text)
 
-    def _save(self) -> None:
-        fsutil.write_text(self.config_file,
-                          "".join(f"{s.name}={s.path}\n" for s in self.scripts))
+    def _save(self, scripts: list[Script]) -> None:
+        """Write ``scripts``, then use them; a failed write raises and changes nothing."""
+        fsutil.write_text(self.config_file, "".join(f"{s.name}={s.path}\n" for s in scripts))
+        self.scripts = scripts
 
     def find(self, name: str) -> Script | None:
         return next((s for s in self.scripts if s.name == name), None)
@@ -163,34 +164,26 @@ class ScriptStore:
         ``old_name`` (when editing) allows renaming an entry in place.
         Returns a status message.
         """
-        target = self.find(old_name) if old_name else None
-        if target is not None and old_name != name and self.find(name) is not None:
-            # Renaming onto another existing entry: merge into that entry.
-            self.scripts = [s for s in self.scripts if s.name != old_name]
-            target = None
-        if target is None:
-            target = self.find(name)
-
-        if target is not None:
-            renamed = target.name != name
-            target.name, target.path = name, path
-            self._save()
+        names = {s.name for s in self.scripts}
+        # The entry to replace.  Renaming onto another existing entry merges into that one.
+        replaced = old_name if old_name in names and name not in names else name
+        if replaced in names:
+            self._save([Script(name, path) if s.name == replaced else s
+                        for s in self.scripts if s.name in (replaced, name) or s.name != old_name])
             details = f"Updated path to {path}"
-            if renamed:
+            if replaced != name:
                 details = f"Renamed from {old_name}; path {path}"
             self.audit.log("UPDATE_SCRIPT_CONFIG", name, "SUCCESS", details)
             return f"Updated script '{name}' in config."
 
-        self.scripts.append(Script(name, path))
-        self._save()
+        self._save([*self.scripts, Script(name, path)])
         self.audit.log("ADD_SCRIPT_CONFIG", name, "SUCCESS", f"Added with path {path}")
         return f"Added script '{name}' to config."
 
     def remove(self, name: str) -> str:
         if self.find(name) is None:
             return f"Script '{name}' not found in config."
-        self.scripts = [s for s in self.scripts if s.name != name]
-        self._save()
+        self._save([s for s in self.scripts if s.name != name])
         self.audit.log("REMOVE_SCRIPT_CONFIG", name, "SUCCESS", "Removed from config")
         return f"Removed script '{name}' from config."
 

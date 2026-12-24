@@ -295,22 +295,22 @@ class ServiceStore:
     def is_pinned(self, name: str) -> bool:
         return name in self.pinned
 
-    def _save_pinned(self) -> None:
-        fsutil.write_text(self.config_file, "".join(f"{s}\n" for s in self.pinned))
+    def _save_pinned(self, pinned: list[str]) -> None:
+        """Write ``pinned``, then use it; a failed write raises and changes nothing."""
+        fsutil.write_text(self.config_file, "".join(f"{s}\n" for s in pinned))
+        self.pinned = pinned
 
     def pin(self, name: str) -> str:
         if self.is_pinned(name):
             return f"'{name}' is already pinned."
-        self.pinned = sorted(self.pinned + [name], key=_sort_key)
-        self._save_pinned()
+        self._save_pinned(sorted(self.pinned + [name], key=_sort_key))
         self.audit.log("ADD_CONFIG", name, "SUCCESS", f"Pinned '{name}'")
         return f"'{name}' pinned to top."
 
     def unpin(self, name: str) -> str:
         if not self.is_pinned(name):
             return f"'{name}' is not pinned."
-        self.pinned = [s for s in self.pinned if s != name]
-        self._save_pinned()
+        self._save_pinned([s for s in self.pinned if s != name])
         self.audit.log("REMOVE_CONFIG", name, "SUCCESS", f"Unpinned '{name}'")
         return f"'{name}' unpinned."
 
