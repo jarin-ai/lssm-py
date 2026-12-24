@@ -79,7 +79,9 @@ class MainWindowLogic:
             self.set_status("Scripts configuration refreshed.")
         else:
             self.set_status("Refreshing systemd cache…", busy=True)
-            self.refresh_services(then=lambda: self.set_status("Systemd cache and process metrics refreshed."))
+            self.refresh_services(
+                reload_units=True,
+                then=lambda: self.set_status("Systemd cache and process metrics refreshed."))
 
     def _on_view_switched(self, *_a) -> None:
         if not self._initialized:

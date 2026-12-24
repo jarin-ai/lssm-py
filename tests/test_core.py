@@ -1250,6 +1250,8 @@ class WindowLogicTests(TmpDirTest):
         self.assertEqual(win.statuses[-1], ("Refreshing systemd cache…", "info"))
         self.assertEqual(win.calls[0], "counts")
         self.assertEqual(win.calls[1], ("defer", win._focus_current_list))
+        win.on_refresh()
+        self.assertTrue(win._refresher.request.call_args.args[0])  # finds new services too
         win.current_view = "scripts"
         win.on_refresh()
         self.assertEqual(win.statuses[-1], ("Scripts configuration refreshed.", "info"))
