@@ -164,6 +164,7 @@ class ScriptStore:
         ``old_name`` (when editing) allows renaming an entry in place.
         Returns a status message.
         """
+        self.load()  # another program (lssm-tui) may have changed the file
         names = {s.name for s in self.scripts}
         # The entry to replace.  Renaming onto another existing entry merges into that one.
         replaced = old_name if old_name in names and name not in names else name
@@ -181,6 +182,7 @@ class ScriptStore:
         return f"Added script '{name}' to config."
 
     def remove(self, name: str) -> str:
+        self.load()
         if self.find(name) is None:
             return f"Script '{name}' not found in config."
         self._save([s for s in self.scripts if s.name != name])

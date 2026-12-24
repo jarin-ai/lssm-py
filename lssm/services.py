@@ -301,6 +301,7 @@ class ServiceStore:
         self.pinned = pinned
 
     def pin(self, name: str) -> str:
+        self.load_pinned()  # another program (lssm-tui) may have changed the file
         if self.is_pinned(name):
             return f"'{name}' is already pinned."
         self._save_pinned(sorted(self.pinned + [name], key=_sort_key))
@@ -308,6 +309,7 @@ class ServiceStore:
         return f"'{name}' pinned to top."
 
     def unpin(self, name: str) -> str:
+        self.load_pinned()
         if not self.is_pinned(name):
             return f"'{name}' is not pinned."
         self._save_pinned([s for s in self.pinned if s != name])

@@ -308,6 +308,16 @@ class ServiceStoreTests(TmpDirTest):
         actions = [line.split('ACTION="')[1].split('"')[0] for line in self.log_lines()]
         self.assertEqual(actions, ["ADD_CONFIG", "REMOVE_CONFIG"])
 
+    def test_pins_saved_by_another_program_are_kept(self) -> None:
+        store = self.make_store()
+        store.config_file.write_text("nginx\nssh\n")  # lssm-tui changed it meanwhile
+        store.pin("zram")
+        self.assertEqual(store.read_pinned(), ["nginx", "ssh", "zram"])
+        store.config_file.write_text("mysql\nssh\nzram\n")
+        store.unpin("ssh")
+        self.assertEqual(store.read_pinned(), ["mysql", "zram"])
+        self.assertEqual(store.pinned, ["mysql", "zram"])
+
     def test_failed_save_leaves_the_pins_unchanged(self) -> None:
         store = self.make_store()
         with mock.patch.object(fsutil, "write_text", side_effect=PermissionError("denied")):
@@ -347,6 +357,16 @@ class ScriptTests(TmpDirTest):
         self.assertIn("Removed", store.remove("b"))
         self.assertIn("not found", store.remove("b"))
         self.assertEqual(store.filtered(""), [])
+
+    def test_scripts_saved_by_another_program_are_kept(self) -> None:
+        store = ScriptStore(self.tmp / "scripts.conf", self.audit)
+        store.load()
+        store.config_file.write_text("a=/a.sh\nb=/b.sh\n")  # lssm-tui changed it meanwhile
+        store.add_or_update("c", "/c.sh")
+        self.assertEqual(store.config_file.read_text(), "a=/a.sh\nb=/b.sh\nc=/c.sh\n")
+        store.config_file.write_text("a=/a.sh\nb=/b.sh\nd=/d.sh\n")
+        store.remove("a")
+        self.assertEqual(store.config_file.read_text(), "b=/b.sh\nd=/d.sh\n")
 
     def test_failed_save_leaves_the_scripts_unchanged(self) -> None:
         store = ScriptStore(self.tmp / "scripts.conf", self.audit)
