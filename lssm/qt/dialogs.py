@@ -13,11 +13,11 @@ import threading
 from pathlib import Path
 from typing import Callable
 
-from ..scripts import (ElevationError, Script, ScriptStore, build_run_argv,
-                       invalid_entry_reason, normalize_path, terminate_process_group)
+from ..runlogic import ScriptRunLogic
+from ..scripts import Script, ScriptStore, invalid_entry_reason, normalize_path
 from ..termtext import TerminalText
-from ..uicommon import (FOLLOW_SECONDS, STATUS_COLORS, TERMINATED_NOTE, classify_log_line,
-                        exit_code_from_returncode, script_edit_hints, script_result_banner)
+from ..uicommon import (FOLLOW_SECONDS, STATUS_COLORS, classify_log_line, exit_code_from_returncode,
+                        script_edit_hints)
 from .compat import QtCore, QtGui, QtWidgets, Qt, Signal, enum_value
 from .theme import icon
 
@@ -630,7 +630,7 @@ _BANNER_STYLES = {
 }
 
 
-class ScriptRunDialog(QtWidgets.QDialog):
+class ScriptRunDialog(ScriptRunLogic, QtWidgets.QDialog):
     """Runs ``bash <path>`` in an embedded pseudo-terminal and reports the exit code.
 
     With ``as_admin`` the script runs through ``sudo``; the password prompt
@@ -644,13 +644,8 @@ class ScriptRunDialog(QtWidgets.QDialog):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.resize(900, 560)
-        self.script = script
+        self._init_run(script, on_finished, is_running, as_admin)
         self.store = store
-        self.as_admin = as_admin
-        self.on_finished = on_finished
-        self.is_running = is_running  # is this path already running in another window?
-        self.running = False
-        self._stop_requested = False
 
         self.again_btn = QtWidgets.QPushButton("Run &Again")
         self.again_btn.setIcon(icon("media-playback-start", SP.SP_MediaPlay))
@@ -679,7 +674,7 @@ class ScriptRunDialog(QtWidgets.QDialog):
         self.result_bar.hide()
 
         self.terminal = PtyTerminal()
-        self.terminal.exited.connect(self._on_exited)
+        self.terminal.exited.connect(self._finish)
 
         layout = QtWidgets.QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -688,19 +683,35 @@ class ScriptRunDialog(QtWidgets.QDialog):
         layout.addWidget(self.result_bar)
         layout.addWidget(self.terminal, 1)
 
-        self._update_header("Running")
+        self._show_path(script.path)
         self.show()
         self.start()
 
-    # -- lifecycle --------------------------------------------------------
-    def _title(self, state: str) -> str:
-        return f"{state} as root: {self.script.name}" if self.as_admin else f"{state}: {self.script.name}"
+    # -- hooks of ScriptRunLogic ------------------------------------------
+    @property
+    def pid(self) -> int | None:
+        return self.terminal.pid
 
-    def set_script(self, script: Script, as_admin: bool) -> None:
-        """Point a finished window at a (possibly moved) script before running it again."""
-        self.script = script
-        self.as_admin = as_admin
-        self.path_lbl.setText(script.path)
+    def _spawn(self, argv: list[str]) -> str | None:
+        return self.terminal.start(argv)
+
+    def _interrupt(self) -> None:
+        self.terminal.interrupt()
+
+    def _show_running(self) -> None:
+        self.stop_btn.setVisible(self.running)
+        self.again_btn.setVisible(not self.running)
+        self.running_lbl.setText("● running as root" if self.as_admin else "● running")
+        self.running_lbl.setVisible(self.running)
+        if self.running:
+            self.result_bar.hide()
+
+    def _show_title(self, title: str) -> None:
+        self.setWindowTitle(title)
+        self.path_lbl.setStyleSheet(f"color: {dim_color(self, 0.7)}")  # the theme may have changed
+
+    def _show_path(self, path: str) -> None:
+        self.path_lbl.setText(path)
 
     def present(self) -> None:
         """Show the window and bring it to the front."""
@@ -712,85 +723,15 @@ class ScriptRunDialog(QtWidgets.QDialog):
         """Call ``callback`` once the window is gone (it is deleted on close)."""
         self.destroyed.connect(lambda *_: callback())
 
-    def _update_header(self, state: str) -> None:
-        self.setWindowTitle(self._title(state))
-        self.path_lbl.setText(self.script.path)
-        self.path_lbl.setStyleSheet(f"color: {dim_color(self, 0.7)}")
-
-    def _set_running(self, running: bool) -> None:
-        self.running = running
-        self.stop_btn.setVisible(running)
-        self.again_btn.setVisible(not running)
-        self.running_lbl.setText("● running as root" if self.as_admin else "● running")
-        self.running_lbl.setVisible(running)
-        if running:
-            self.result_bar.hide()
-
     def _show_result(self, text: str, kind: str) -> None:
         bg, fg = _BANNER_STYLES[kind]
         self.result_bar.setText(text)
         self.result_bar.setStyleSheet(f"background: {bg}; color: {fg}")
         self.result_bar.show()
 
-    def start(self) -> None:
-        if self.running:
-            return
-        if self.is_running is not None and self.is_running(self.script.path):
-            self._show_result("This script is already running in another window.", "warning")
-            return
-        self._stop_requested = False
-        if not os.path.isfile(self.script.path):
-            self._fail_before_start("file not found", f"Script file not found: {self.script.path}")
-            return
-        try:
-            argv = build_run_argv(self.script.path, self.as_admin)
-        except ElevationError as exc:
-            self._fail_before_start(str(exc))
-            return
-        self._set_running(True)
-        self._update_header("Running")
-        error = self.terminal.start(argv)
-        if error is not None:
-            self._finish(None, f"failed to start: {error}")
-
-    def _fail_before_start(self, note: str, message: str | None = None) -> None:
-        """The script could not be started; ``note`` is logged, ``message`` shown."""
-        self._set_running(False)
-        self._update_header("Not started")
-        self._show_result(f"Error: {message or note}", "error")
-        self.on_finished(self.script, None, note, self.as_admin)
-
-    def _on_exited(self, code: int) -> None:
-        self._finish(code)
-
-    def _finish(self, code: int | None, note: str = "") -> None:
-        if not self.running:
-            return
-        if self._stop_requested and not note:
-            note = TERMINATED_NOTE  # killed by Stop: not a script failure
-        self._set_running(False)
-        self._update_header("Finished")
-        self._show_result(*script_result_banner(code, note))
-        self.on_finished(self.script, code, note, self.as_admin)
-
-    def stop(self) -> None:
-        if not self.running:
-            return
-        self._stop_requested = True
-        pid = self.terminal.pid
-        if pid is not None and not terminate_process_group(pid):
-            # sudo runs as root, so a normal user may not signal it (EPERM).  Type
-            # Ctrl+C instead: sudo relays SIGINT to the script, and it also
-            # cancels a pending password prompt.
-            self.terminal.interrupt()
-
     def terminate(self) -> None:
-        """Stop the script and report it now (used when the window or app closes)."""
-        if not self.running:
-            return
-        self.stop()
+        super().terminate()
         self.terminal.shutdown()
-        self._finish(None, TERMINATED_NOTE)
 
     # -- closing ------------------------------------------------------------
     def reject(self) -> None:  # Escape: go through closeEvent (confirmation)
@@ -802,6 +743,5 @@ class ScriptRunDialog(QtWidgets.QDialog):
                            "Closing this window terminates the script.", "_Stop and Close"):
                 event.ignore()
                 return
-            self.terminate()
-        self.terminal.shutdown()
+        self.terminate()
         event.accept()
