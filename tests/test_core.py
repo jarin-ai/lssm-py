@@ -21,7 +21,8 @@ from lssm.scripts import (ElevationError, Script, ScriptStore, build_run_argv, i
                           terminate_process_group)
 from lssm.services import ActionResult, ServiceInfo, ServiceStore, parse_show_output, past_tense
 from lssm.termtext import TerminalText
-from lssm.uicommon import (TERMINATED_NOTE, accel_label, classify_log_line, metric_texts, script_edit_hints,
+from lssm.uicommon import (TERMINATED_NOTE, accel_label, audit_note, classify_log_line,
+                           metric_texts, script_edit_hints,
                            script_result_banner, script_result_status, scripts_count_text,
                            service_action_cancelled, service_action_question, service_action_result,
                            service_action_running, services_count_text, services_empty_text,
@@ -76,6 +77,17 @@ class AuditTests(TmpDirTest):
     def test_disabled(self) -> None:
         AuditLog(self.log_file, enabled=False).log("x", "y", "z")
         self.assertFalse(self.log_file.exists())
+
+    def test_a_failed_write_is_remembered(self) -> None:
+        self.assertEqual(audit_note(self.audit), ("", ""))
+        self.log_file.mkdir(parents=True)  # cannot be opened for writing, not even by root
+        self.audit.log("start", "cron", "SUCCESS")
+        self.log_file.rmdir()
+        self.audit.log("stop", "cron", "SUCCESS")  # works again, but the first entry is missing
+        text, tooltip = audit_note(self.audit)
+        self.assertEqual(text, "audit log incomplete")
+        self.assertIn(str(self.log_file), tooltip)
+        self.assertEqual(audit_note(AuditLog(self.log_file, enabled=False))[0], "audit log off")
 
     def test_fields_are_escaped(self) -> None:
         self.audit.log("start", "cron", "FAILURE", 'Unit "cron" failed\nsee C:\\log')

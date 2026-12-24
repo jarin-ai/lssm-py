@@ -18,6 +18,8 @@ class AuditLog:
     def __init__(self, log_file: Path, enabled: bool = True) -> None:
         self.log_file = log_file
         self.enabled = enabled
+        # Why an entry could not be written.  Kept for the session: that entry stays missing.
+        self.error: OSError | None = None
 
     def log(self, action: str, target: str, result: str, details: str = "") -> None:
         if not self.enabled:
@@ -27,8 +29,8 @@ class AuditLog:
                 f'RESULT="{_quote(result)}" DETAILS="{_quote(details)}"\n')
         try:
             fsutil.append_text(self.log_file, line)
-        except OSError:
-            pass
+        except OSError as exc:
+            self.error = exc
 
     def delete(self) -> None:
         if self.enabled:

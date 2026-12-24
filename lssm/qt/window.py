@@ -13,7 +13,7 @@ from ..scripts import Script, ScriptStore
 from ..services import ServiceStore
 from ..toolkits import TOOLKIT_QT, TOOLKITS, is_available, label, request_restart
 from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, SHORTCUTS, STATUS_COLORS,
-                        UNIT_COLORS, accel_label, active_color, metric_texts,
+                        UNIT_COLORS, accel_label, active_color, audit_note, metric_texts,
                         scripts_count_text, services_count_text, services_empty_text, toolkit_change_message)
 from ..windowlogic import MainWindowLogic
 from . import dialogs
@@ -552,9 +552,12 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         bar.addWidget(self.status_icon)
         bar.addWidget(self.status_label, 1)
         if self.options.no_log:
-            nolog = self._dim_label("audit log off")
-            nolog.setToolTip("Started with --no-log: actions are not written to the audit log")
-            bar.addPermanentWidget(nolog)
+            self.audit_label = self._dim_label()
+        else:
+            self.audit_label = QtWidgets.QLabel()
+            self.audit_label.setStyleSheet(f"color: {STATUS_COLORS['error']}; font-weight: bold;")
+        self.audit_label.hide()
+        bar.addPermanentWidget(self.audit_label)
         self.counts_label = self._dim_label()
         bar.addPermanentWidget(self.counts_label)
 
@@ -737,6 +740,10 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         self.status_icon.setVisible(not busy)
         if not busy:
             self.status_icon.setPixmap(self._status_icon(kind).pixmap(16, 16))
+        note, tooltip = audit_note(self.audit)  # every action ends with a status
+        self.audit_label.setText(note)
+        self.audit_label.setToolTip(tooltip)
+        self.audit_label.setVisible(bool(note))
 
     def _update_counts(self) -> None:
         if self.current_view == "services":

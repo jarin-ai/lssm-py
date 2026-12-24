@@ -6,6 +6,7 @@ import os
 import re
 from typing import Callable
 
+from .audit import AuditLog
 from .scripts import Script, ScriptStore, invalid_entry_reason
 from .services import TRANSITIONAL_STATES, ActionResult, ServiceInfo, past_tense
 from .toolkits import INSTALL_HINTS, label
@@ -189,8 +190,17 @@ def service_action_result(action: str, name: str, result: ActionResult | None,
 
 
 # ---------------------------------------------------------------------------
-# Counts shown in the status bar
+# Notes and counts shown in the status bar
 # ---------------------------------------------------------------------------
+
+def audit_note(audit: AuditLog) -> tuple[str, str]:
+    """(text, tooltip) for the status bar when actions are not all logged, else empty."""
+    if not audit.enabled:
+        return "audit log off", "Started with --no-log: actions are not written to the audit log"
+    if audit.error is not None:
+        return "audit log incomplete", f"Some actions could not be logged: {audit.error}"
+    return "", ""
+
 
 def _filter_suffix(query: str) -> str:
     return f" · filter “{query}”" if query else ""

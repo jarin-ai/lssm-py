@@ -18,7 +18,8 @@ from ..refresh import ServiceRefresher  # noqa: E402
 from ..scripts import Script, ScriptStore  # noqa: E402
 from ..services import ServiceStore  # noqa: E402
 from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, UNIT_COLORS,  # noqa: E402
-                        active_color, metric_texts, scripts_count_text, services_count_text, services_empty_text)
+                        active_color, audit_note, metric_texts, scripts_count_text, services_count_text,
+                        services_empty_text)
 from ..windowlogic import MainWindowLogic  # noqa: E402
 from . import dialogs  # noqa: E402
 
@@ -310,11 +311,9 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         status_box.append(self.status_spinner)
         status_box.append(self.status_icon)
         status_box.append(self.status_label)
-        if self.options.no_log:
-            nolog = Gtk.Label(label="audit log off")
-            nolog.add_css_class("dim-label")
-            nolog.set_tooltip_text("Started with --no-log: actions are not written to the audit log")
-            status_box.append(nolog)
+        self.audit_label = Gtk.Label(visible=False)
+        self.audit_label.add_css_class("dim-label" if self.options.no_log else "status-error")
+        status_box.append(self.audit_label)
         status_box.append(self.counts_label)
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -727,6 +726,10 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
             self.status_spinner.set_visible(False)
             self.status_icon.set_from_icon_name(STATUS_ICONS.get(kind, STATUS_ICONS["info"]))
             self.status_icon.set_visible(True)
+        note, tooltip = audit_note(self.audit)  # every action ends with a status
+        self.audit_label.set_text(note)
+        self.audit_label.set_tooltip_text(tooltip)
+        self.audit_label.set_visible(bool(note))
 
     def _update_counts(self) -> None:
         if self.current_view == "services":
