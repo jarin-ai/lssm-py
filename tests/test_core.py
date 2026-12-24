@@ -130,6 +130,29 @@ class ServiceParsingTests(unittest.TestCase):
         self.assertEqual(info["syslog"].description, "System Logging Service")
         self.assertAlmostEqual(info["syslog"].mem_mb, 1.0)
 
+    def test_invalid_names_do_not_hide_the_other_services(self) -> None:
+        calls = []
+
+        def fake_run(cmd, timeout=60):
+            calls.append(cmd)
+            return completed("Id=cron.service\nActiveState=active\n")
+
+        # systemctl gives up at the first name that cannot be a unit.
+        bad = ["foo@", "foo@.timer", "@x", "x" * 300]
+        with mock.patch.object(services, "_run", side_effect=fake_run):
+            info = services.query_services([*bad, "-Hhost", "cron", "getty@tty1"])
+        command = calls[0]
+        self.assertEqual(command[command.index("--") + 1:], ["-Hhost", "cron", "getty@tty1"])
+        self.assertEqual(info["cron"].active, "active")
+        self.assertEqual({info[name].active for name in bad}, {"unknown"})
+
+    def test_names_are_never_read_as_options(self) -> None:
+        with mock.patch.object(services, "_run", return_value=completed()) as run:
+            services.run_systemctl_action("stop", "-Hhost")
+            services.status("-Hhost")
+        for call in run.call_args_list:
+            self.assertEqual(call.args[0][-2:], ["--", "-Hhost"])
+
     def test_past_tense(self) -> None:
         self.assertEqual(past_tense("stop"), "stopped")
         self.assertEqual(past_tense("restart"), "restarted")

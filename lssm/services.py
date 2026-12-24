@@ -8,6 +8,7 @@ thread; they never touch GTK.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -109,6 +110,16 @@ def _apply_show_block(info: ServiceInfo, block: dict[str, str]) -> None:
         info.pid = 0
 
 
+# Templates ("foo@") and names without a prefix ("@x") are no units that can be queried.
+_NOT_A_UNIT = re.compile(r"^@|@(\.\w+)?$")
+_MAX_NAME = 255 - len(".service")
+
+
+def _is_queryable(name: str) -> bool:
+    """False for names that make ``systemctl show`` give up, along with all names after them."""
+    return 0 < len(name) <= _MAX_NAME and not _NOT_A_UNIT.search(name)
+
+
 def query_services(names: list[str]) -> dict[str, ServiceInfo]:
     """Batched ``systemctl show`` + ``ps`` metrics for the given services."""
     infos = {name: ServiceInfo(name) for name in names}
@@ -121,8 +132,9 @@ def query_services(names: list[str]) -> dict[str, ServiceInfo]:
         lookup[strip_service_suffix(name)] = name
 
     try:
-        out = _run(["systemctl", "show", *names,
-                    "--property=Id,Names,ActiveState,UnitFileState,Description,MainPID"]).stdout
+        out = _run(["systemctl", "show",
+                    "--property=Id,Names,ActiveState,UnitFileState,Description,MainPID",
+                    "--", *filter(_is_queryable, names)]).stdout
     except (OSError, subprocess.SubprocessError):
         out = ""
 
@@ -178,7 +190,7 @@ def journal(service: str, lines: int = 30) -> str:
 
 def status(service: str) -> str:
     try:
-        proc = _run(["systemctl", "status", service, "--no-pager"])
+        proc = _run(["systemctl", "status", "--no-pager", "--", service])
     except (OSError, subprocess.SubprocessError) as exc:
         return f"Failed to run systemctl status for {service}: {exc}"
     return (proc.stdout or "") + (proc.stderr or "")
@@ -194,7 +206,7 @@ def run_systemctl_action(action: str, service: str) -> ActionResult:
     the desktop's authentication agent for the password); when no agent is
     available the command is retried through ``pkexec``.
     """
-    cmd = ["systemctl", action, service]
+    cmd = ["systemctl", action, "--", service]
     try:
         proc = _run(cmd, timeout=None)
     except OSError as exc:
