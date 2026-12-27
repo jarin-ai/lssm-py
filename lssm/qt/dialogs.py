@@ -411,6 +411,8 @@ class PtyTerminal(QtWidgets.QPlainTextEdit):
         self._fd: int | None = None
         self._proc: subprocess.Popen | None = None
         self._notifier: QtCore.QSocketNotifier | None = None
+        self._write_notifier: QtCore.QSocketNotifier | None = None  # enabled while _unsent waits
+        self._unsent = b""
         self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._text = TerminalText()
         self._poll = QtCore.QTimer(self)
@@ -454,17 +456,28 @@ class PtyTerminal(QtWidgets.QPlainTextEdit):
         os.set_blocking(master, False)
         self._notifier = QtCore.QSocketNotifier(master, QtCore.QSocketNotifier.Type.Read, self)
         self._notifier.activated.connect(self._on_readable)
+        self._unsent = b""
+        self._write_notifier = QtCore.QSocketNotifier(master, QtCore.QSocketNotifier.Type.Write, self)
+        self._write_notifier.setEnabled(False)
+        self._write_notifier.activated.connect(self._send)
         self._poll.start()
         self.setFocus()
         return None
 
     def write(self, data: bytes) -> None:
-        if self._fd is None:
-            return
+        if self._fd is not None:
+            self._unsent += data
+            self._send()
+
+    def _send(self, *_a) -> None:
+        """Send what the terminal takes now; the rest of a large paste follows when it has room."""
         try:
-            os.write(self._fd, data)
-        except OSError:
+            self._unsent = self._unsent[os.write(self._fd, self._unsent):]
+        except BlockingIOError:
             pass
+        except OSError:
+            self._unsent = b""
+        self._write_notifier.setEnabled(bool(self._unsent))
 
     def interrupt(self) -> None:
         """Type Ctrl+C, as a user would (works for root-owned ``sudo`` children too)."""
@@ -507,10 +520,11 @@ class PtyTerminal(QtWidgets.QPlainTextEdit):
         self.exited.emit(exit_code_from_returncode(code))
 
     def _close_master(self) -> None:
-        if self._notifier is not None:
-            self._notifier.setEnabled(False)
-            self._notifier.deleteLater()
-            self._notifier = None
+        for notifier in (self._notifier, self._write_notifier):
+            if notifier is not None:
+                notifier.setEnabled(False)
+                notifier.deleteLater()
+        self._notifier = self._write_notifier = None
         if self._fd is not None:
             try:
                 os.close(self._fd)

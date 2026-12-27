@@ -72,6 +72,15 @@ class ScriptRunTests(QtTest):
         self.assertEqual(dialog.windowTitle(), "Finished: a")
         self.assertEqual(dialog.result_bar.text(), "Script exited with code 3.")
 
+    def test_a_large_paste_arrives_completely(self) -> None:
+        dialog = self.run_script("stty -echo; echo ready; sleep 0.3; n=0\n"
+                                 "while IFS= read -r x && [ -n \"$x\" ]; do n=$((n + 1)); done\n"
+                                 "echo \"$n lines\"\n")
+        self.wait(lambda: "ready" in dialog.terminal.toPlainText())
+        dialog.terminal.write((b"x" * 99 + b"\n") * 2000 + b"\n")
+        self.wait(lambda: self.finished)
+        self.assertIn("2000 lines", dialog.terminal.toPlainText())
+
     def test_stop_and_run_again(self) -> None:
         dialog = self.run_script("echo ready; sleep 60\n")
         self.wait(lambda: "ready" in dialog.terminal.toPlainText())
