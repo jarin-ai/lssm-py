@@ -82,17 +82,17 @@ def resolve_paths(config: str | None = None,
                   scripts: str | None = None) -> Paths:
     home = _real_home()
     config_dir = home / ".config" / "service_manager"
-    config_file = Path(config) if config else config_dir / "services.conf"
+    config_file = Path(config).absolute() if config else config_dir / "services.conf"
 
     if scripts:
-        scripts_file = Path(scripts)
+        scripts_file = Path(scripts).absolute()
         if scripts_file.is_dir():
             scripts_file = scripts_file / "scripts.conf"
     else:
         # Default scripts.conf lives next to the (possibly overridden) services.conf.
         scripts_file = config_file.parent / "scripts.conf"
 
-    log_file = Path(log) if log else home / ".local" / "share" / "service_manager" / "service_manager.log"
+    log_file = Path(log).absolute() if log else home / ".local" / "share" / "service_manager" / "service_manager.log"
 
     return Paths(
         real_home=home,

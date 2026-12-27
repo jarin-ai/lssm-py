@@ -54,6 +54,13 @@ class ConfigTests(TmpDirTest):
         p = resolve_paths(config=str(self.tmp / "svc.conf"))
         self.assertEqual(p.scripts_config_file, self.tmp / "scripts.conf")
 
+    def test_relative_paths_become_absolute(self) -> None:
+        here = Path.cwd()
+        p = resolve_paths(config="a.conf", log="a.log", scripts="s.conf")
+        self.assertEqual((p.config_file, p.log_file, p.scripts_config_file),
+                         (here / "a.conf", here / "a.log", here / "s.conf"))
+        self.assertEqual(p.prefs_file.parent, here)
+
     def test_scripts_dir_argument(self) -> None:
         p = resolve_paths(scripts=str(self.tmp))
         self.assertEqual(p.scripts_config_file, self.tmp / "scripts.conf")
