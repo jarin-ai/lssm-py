@@ -9,20 +9,22 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from lssm import services
+from lssm.config import parse_args
+from lssm.prefs import PrefsStore
 from lssm.scripts import ElevationError, Script
 from lssm.uicommon import TERMINATED_NOTE
 
 try:
     from lssm.qt import dialogs
     from lssm.qt.compat import QtWidgets
+    from lssm.qt.window import MainWindow
 except ImportError:
     dialogs = None
 
 
 @unittest.skipIf(dialogs is None, "Qt 6 is not installed")
-class ScriptRunTests(unittest.TestCase):
-    """Runs real scripts in the run window (the shared part is lssm.runlogic)."""
-
+class QtTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         with mock.patch.dict(os.environ, QT_QPA_PLATFORM="offscreen"):
@@ -32,6 +34,20 @@ class ScriptRunTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name)
+
+    def wait(self, condition) -> None:
+        end = time.monotonic() + 10
+        while not condition():
+            self.assertLess(time.monotonic(), end, "timed out")
+            self.app.processEvents()
+            time.sleep(0.005)
+
+
+class ScriptRunTests(QtTest):
+    """Runs real scripts in the run window (the shared part is lssm.runlogic)."""
+
+    def setUp(self) -> None:
+        super().setUp()
         self.finished: list = []
 
     def run_script(self, text: str | None, **kwargs):
@@ -43,13 +59,6 @@ class ScriptRunTests(unittest.TestCase):
             lambda script, code, note, as_admin: self.finished.append((code, note)), **kwargs)
         self.addCleanup(dialog.terminate)
         return dialog
-
-    def wait(self, condition) -> None:
-        end = time.monotonic() + 10
-        while not condition():
-            self.assertLess(time.monotonic(), end, "timed out")
-            self.app.processEvents()
-            time.sleep(0.005)
 
     def test_output_input_and_exit_code(self) -> None:
         dialog = self.run_script("echo ready; read -r x; echo \"got $x\"; exit 3\n")
@@ -112,6 +121,38 @@ class ScriptRunTests(unittest.TestCase):
         self.assertFalse(dialog.running)
         self.assertIn("another window", dialog.result_bar.text())
         self.assertEqual(self.finished, [])
+
+
+class MainWindowTests(QtTest):
+    """The real main window, with made-up services instead of systemd's."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.info = services.ServiceInfo("cron", "active", "enabled", "Regular jobs", pid=1)
+        for name, value in (("list_unit_files", ["cron"]), ("query_services", {"cron": self.info}),
+                            ("run_systemctl_action", services.ActionResult(True, ""))):
+            patcher = mock.patch.object(services, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        # Closing the window quits the application, which the other tests still need.
+        patcher = mock.patch.object(QtWidgets.QApplication, "quit")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def open_window(self) -> MainWindow:
+        options = parse_args(["--config", str(self.tmp / "services.conf"), "--log", str(self.tmp / "log")])
+        window = MainWindow(options, PrefsStore(options.paths.prefs_file), mock.Mock())
+        self.addCleanup(window.close)
+        window.show()
+        self.wait(lambda: window._refresher.loaded)
+        return window
+
+    def test_closing_logs_an_unfinished_action(self) -> None:
+        window = self.open_window()
+        window._run_in_thread = lambda work, done: None  # systemctl does not return
+        window.on_svc_action("restart")
+        window.close()
+        self.assertIn('ACTION="restart" TARGET="cron" RESULT="UNKNOWN"', (self.tmp / "log").read_text())
 
 
 if __name__ == "__main__":

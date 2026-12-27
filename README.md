@@ -240,7 +240,7 @@ python3 -m unittest discover -s tests -t .
 
 - Pressing Enter on a service opens its status instead of running the highlighted action button. Actions are explicit buttons with shortcuts, which makes accidental stops less likely.
 - Removing a script from the list asks for confirmation. The script file itself is never deleted.
-- Service actions that are dismissed at the password prompt are logged with `RESULT="CANCELLED"`.
+- Service actions that are dismissed at the password prompt are logged with `RESULT="CANCELLED"`. Actions still running when the app closes are logged with `RESULT="UNKNOWN"`.
 - Scripts can also be run as administrator (`sudo`). The run is logged as a normal `SCRIPT_RUN` entry with `(as root via sudo)` appended to `DETAILS`. Stop sends Ctrl+C to the terminal, because a normal user cannot signal the root-owned `sudo` process directly.
 
 ## License

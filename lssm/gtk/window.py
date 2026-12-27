@@ -143,7 +143,7 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         self.scripts = ScriptStore(self.paths.scripts_config_file, self.audit)
 
         self.query = ""
-        self.busy: set[str] = set()          # services with a running action
+        self.busy: dict[str, str] = {}       # services with a running action -> that action
         self._run_dialogs: dict[str, dialogs.ScriptRunDialog] = {}
         self._initialized = False
         self._destroyed = False
@@ -1169,6 +1169,7 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
 
     def _on_closed(self) -> None:
         self._destroyed = True  # results of a refresh still running are dropped
+        self._log_unfinished_actions()
         self._save_geometry()
         if self._auto_refresh_id:
             GLib.source_remove(self._auto_refresh_id)

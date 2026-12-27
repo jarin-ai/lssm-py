@@ -272,7 +272,7 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         self.scripts = ScriptStore(self.paths.scripts_config_file, self.audit)
 
         self.query = ""
-        self.busy: set[str] = set()          # services with a running action
+        self.busy: dict[str, str] = {}       # services with a running action -> that action
         self._run_dialogs: dict[str, dialogs.ScriptRunDialog] = {}
         self._initialized = False
         self._closing = False
@@ -1151,6 +1151,7 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         if restarting:
             request_restart()
         self._closing = True
+        self._log_unfinished_actions()
         self._save_geometry()
         self.auto_timer.stop()
         event.accept()

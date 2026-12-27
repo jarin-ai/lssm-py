@@ -1041,7 +1041,7 @@ class FakeWindow(MainWindowLogic):
         self.scripts = ScriptStore(tmp / "scripts.conf", audit)
         self.settings = prefs.PrefsStore(tmp / "prefs.conf")
         self.query = ""
-        self.busy: set[str] = set()
+        self.busy: dict[str, str] = {}
         self._run_dialogs: dict = {}
         self._initialized = True
         self._confirming_close = False
@@ -1137,7 +1137,7 @@ class WindowLogicTests(TmpDirTest):
 
     def test_update_actions(self) -> None:
         win = self.win
-        win.busy.add("cron")
+        win.busy["cron"] = "restart"
         win._update_actions()
         self.assertFalse(win.enabled["svc-restart"])  # an action is running on it
         self.assertTrue(win.enabled["svc-logs"])
@@ -1188,7 +1188,7 @@ class WindowLogicTests(TmpDirTest):
         self.assertEqual(win.statuses, [("Running systemctl restart cron…", "info"),
                                         ("Success: 'cron' restarted.", "success")])
         self.assertIn("rows", win.calls)
-        self.assertEqual(win.busy, set())
+        self.assertEqual(win.busy, {})
         win._refresher.request.assert_called_once()
 
     def test_service_action_asks_first(self) -> None:
@@ -1207,7 +1207,7 @@ class WindowLogicTests(TmpDirTest):
 
     def test_service_action_ignored_while_busy_and_after_close(self) -> None:
         win = self.win
-        win.busy.add("cron")
+        win.busy["cron"] = "restart"
         with mock.patch.object(win.services, "execute") as execute:
             win.on_svc_action("restart")
             execute.assert_not_called()
@@ -1216,7 +1216,14 @@ class WindowLogicTests(TmpDirTest):
             win.on_svc_action("restart")
         self.assertEqual(win.statuses, [("Running systemctl restart cron…", "info")])  # no result shown
         win._refresher.request.assert_not_called()
-        self.assertEqual(win.busy, set())
+        self.assertEqual(win.busy, {})
+
+    def test_action_unfinished_at_close_is_logged(self) -> None:
+        self.win._run_in_thread = lambda work, done: None  # systemctl does not return
+        self.win.on_svc_action("restart")
+        self.win._log_unfinished_actions()
+        self.assertEqual(len(self.log_lines()), 1)
+        self.assertIn('ACTION="restart" TARGET="cron" RESULT="UNKNOWN"', self.log_lines()[0])
 
     def test_clear_config(self) -> None:
         win = self.win

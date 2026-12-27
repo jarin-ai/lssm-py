@@ -143,19 +143,24 @@ class MainWindowLogic:
     def _run_svc_action(self, name: str, action: str) -> None:
         if name in self.busy:
             return
-        self.busy.add(name)
+        self.busy[name] = action
         self._update_actions()
         self._refresh_service_rows()
         self.set_status(service_action_running(action, name), busy=True)
 
         def done(result, error) -> None:
-            self.busy.discard(name)
+            self.busy.pop(name, None)
             if self._is_closed():
                 return
             self.set_status(*service_action_result(action, name, result, error))
             self.refresh_services()
 
         self._run_in_thread(lambda: self.services.execute(name, action), done)
+
+    def _log_unfinished_actions(self) -> None:
+        """Called when the window closes: the thread that logs the result ends with the app."""
+        for name, action in self.busy.items():
+            self.audit.log(action, name, "UNKNOWN", "The application was closed before systemctl finished")
 
     def on_svc_toggle_active(self) -> None:
         name = self.selected_service()
