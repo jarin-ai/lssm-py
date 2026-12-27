@@ -1154,6 +1154,12 @@ class WindowLogicTests(TmpDirTest):
         self.assertTrue(win.enabled["script-remove"])
         self.assertEqual(win.buttons, {})  # no service: labels stay as they are
 
+    def test_static_services_cannot_be_enabled(self) -> None:
+        self.win.services.info["cron"].unit = "static"
+        self.win._update_actions()
+        self.assertFalse(self.win.enabled["svc-toggle-enabled"])
+        self.assertTrue(self.win.enabled["svc-restart"])
+
     def test_service_actions_are_off_in_the_scripts_view(self) -> None:
         win = self.win
         win.current_view = "scripts"  # a service stays selected in the hidden list

@@ -111,8 +111,10 @@ class MainWindowLogic:
         for key in SCRIPT_ACTIONS:
             self._set_action_enabled(key, has_script)
         if name is not None:
-            self._show_service_buttons(service_buttons(self.services.get(name),
-                                                       self.services.is_pinned(name)))
+            info = self.services.get(name)
+            if info.unit == "static":  # "systemctl enable" does nothing, but reports success
+                self._set_action_enabled("svc-toggle-enabled", False)
+            self._show_service_buttons(service_buttons(info, self.services.is_pinned(name)))
 
     # -- services ---------------------------------------------------------
     def refresh_services(self, reload_units: bool = False, then: Callable[[], None] | None = None) -> None:
