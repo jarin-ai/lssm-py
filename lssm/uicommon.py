@@ -30,38 +30,77 @@ STATUS_COLORS = {"success": "#26a269", "warning": "#c88800", "error": "#e01b24"}
 
 TERMINATED_NOTE = "terminated by user"
 
-# Keyboard shortcuts: (section title, [(accelerators in GTK syntax, description)]).
-# The Qt frontend turns the accelerators into readable labels with accel_label().
+# Keyboard shortcuts: (section title, [(accelerators in GTK syntax, description, action)]).
+# The help and the key bindings of both frontends are made from this table; the
+# action is a key of the windows' ``act``.
 SHORTCUTS = [
     ("General", [
-        ("s", "Toggle between Services and Scripts view"),
-        ("f slash <Ctrl>f", "Search (filter by name and description / path)"),
-        ("Escape", "Clear the search filter"),
-        ("r F5", "Refresh systemd cache / reload scripts"),
-        ("d", "Toggle resource columns (CPU / Memory / PID)"),
-        ("p", "Focus the view switcher"),
-        ("c", "Clear config and audit log (asks for confirmation)"),
-        ("h question F1 <Ctrl>question", "Keyboard shortcuts"),
-        ("q <Ctrl>q", "Quit"),
+        ("s", "Toggle between Services and Scripts view", "toggle-view"),
+        ("f slash <Ctrl>f", "Search (filter by name and description / path)", "search"),
+        ("Escape", "Clear the search filter", "escape"),
+        ("r F5", "Refresh systemd cache / reload scripts", "refresh"),
+        ("d", "Toggle resource columns (CPU / Memory / PID)", "show-resources"),
+        ("p", "Focus the view switcher", "focus-switcher"),
+        ("c", "Clear config and audit log (asks for confirmation)", "clear-config"),
+        ("h question F1 <Ctrl>question", "Keyboard shortcuts", "shortcuts"),
+        ("q <Ctrl>q", "Quit", "quit"),
     ]),
     ("Services", [
-        ("Return", "Show systemctl status of the selected service"),
-        ("<Ctrl>Return", "Start / stop the selected service"),
-        ("<Ctrl>r", "Restart the selected service"),
-        ("<Ctrl>e", "Enable / disable the selected service"),
-        ("j", "Show journalctl logs"),
-        ("i", "Show systemctl status"),
-        ("a", "Pin the service to the top of the list"),
-        ("x Delete", "Unpin the service"),
-        ("Menu <Shift>F10", "Context menu"),
+        ("Return", "Show systemctl status of the selected service", "svc-status"),
+        ("<Ctrl>Return", "Start / stop the selected service", "svc-toggle-active"),
+        ("<Ctrl>r", "Restart the selected service", "svc-restart"),
+        ("<Ctrl>e", "Enable / disable the selected service", "svc-toggle-enabled"),
+        ("j", "Show journalctl logs", "svc-logs"),
+        ("i", "Show systemctl status", "svc-status"),
+        ("a", "Pin the service to the top of the list", "pin"),
+        ("x Delete", "Unpin the service", "unpin"),
+        ("Menu <Shift>F10", "Context menu", None),
     ]),
     ("Scripts", [
-        ("Return", "Run the selected script"),
-        ("<Shift>Return", "Run the selected script as administrator (sudo)"),
-        ("a", "Add a script"),
-        ("x Delete", "Remove the script from config"),
+        ("Return", "Run the selected script", "script-run"),
+        ("<Shift>Return", "Run the selected script as administrator (sudo)", "script-run-admin"),
+        ("a", "Add a script", "script-add"),
+        ("x Delete", "Remove the script from config", "script-remove"),
     ]),
 ]
+
+# Keys the lists handle themselves, so no binding is made for them.
+_LIST_KEYS = {"Return", "<Shift>Return", "Menu", "<Shift>F10"}
+_SECTION_VIEWS = {"Services": "services", "Scripts": "scripts"}
+
+
+def _is_accelerator(key: str) -> bool:
+    """Has a modifier or is a function key: it works while typing, too."""
+    return key.startswith("<") or re.fullmatch(r"F\d+", key) is not None
+
+
+def accelerators() -> dict[str, list[str]]:
+    """The keys of each action that also work while typing."""
+    result: dict[str, list[str]] = {}
+    for _title, items in SHORTCUTS:
+        for keys, _desc, action in items:
+            accels = [key for key in keys.split() if _is_accelerator(key) and key not in _LIST_KEYS]
+            if accels:
+                result.setdefault(action, []).extend(accels)
+    return result
+
+
+def plain_keys() -> list[str]:
+    """The keys that work only while the text cursor is not in a text field."""
+    return list(dict.fromkeys(key for _title, items in SHORTCUTS for keys, _desc, _action in items
+                              for key in keys.split() if not _is_accelerator(key) and key not in _LIST_KEYS))
+
+
+def plain_key_action(key: str, view: str) -> str | None:
+    """The action of one of the :func:`plain_keys` in ``view``; None if it has none there."""
+    if key in plain_keys():
+        for title, items in SHORTCUTS:
+            if _SECTION_VIEWS.get(title, view) == view:
+                for keys, _desc, action in items:
+                    if key in keys.split():
+                        return action
+    return None
+
 
 _KEY_LABELS = {"slash": "/", "question": "?", "Return": "Enter", "KP_Enter": "Enter",
                "Escape": "Esc"}
@@ -82,7 +121,7 @@ def accel_label(accels: str) -> str:
 
 def shortcuts_text() -> str:
     """The shortcut table as plain text, for ``--help``."""
-    return "\n".join(f"{title}:\n" + "\n".join(f"  {accel_label(keys):<18}{desc}" for keys, desc in items)
+    return "\n".join(f"{title}:\n" + "\n".join(f"  {accel_label(keys):<18}{desc}" for keys, desc, _action in items)
                      for title, items in SHORTCUTS)
 
 

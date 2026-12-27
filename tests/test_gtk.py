@@ -14,8 +14,10 @@ from unittest import mock
 from lssm import services
 from lssm.config import parse_args
 from lssm.prefs import PrefsStore, load_prefs
+from lssm.uicommon import SHORTCUTS
 
 try:
+    from lssm.gtk.app import ACCELS, APP_ACTIONS
     from lssm.gtk.window import Gdk, Gio, GLib, Gtk, MainWindow
 except (ImportError, ValueError):
     Gtk = None
@@ -94,6 +96,30 @@ class MainWindowTests(unittest.TestCase):
         self.press(Gdk.KEY_s)
         self.assertEqual(self.window.current_view, "scripts")
         self.assertFalse(self.window.act["svc-restart"].get_enabled())
+
+    def test_every_shortcut_has_an_action(self) -> None:
+        for _title, items in SHORTCUTS:
+            for keys, _description, action in items:
+                if action is not None and action not in APP_ACTIONS:
+                    self.assertIn(action, self.window.act, keys)
+        self.assertEqual(ACCELS["app.quit"], ["<Ctrl>q"])
+        self.assertEqual(ACCELS["win.svc-toggle-active"], ["<Ctrl>Return", "<Ctrl>KP_Enter"])
+
+    def test_plain_keys(self) -> None:
+        window = self.window
+        self.press(Gdk.KEY_d)
+        self.assertFalse(window.settings.prefs.show_resources)
+        self.press(Gdk.KEY_slash)
+        self.assertTrue(window.search_bar.get_search_mode())
+        window.set_focus(window.svc_view.widget)
+        self.press(Gdk.KEY_Escape)
+        self.assertFalse(window.search_bar.get_search_mode())
+        self.press(Gdk.KEY_X)  # Caps Lock
+        self.assertEqual(window.services.pinned, [])
+        with mock.patch.object(window, "_edit_script") as edit:
+            self.press(Gdk.KEY_s)
+            self.press(Gdk.KEY_a)
+        edit.assert_called_once_with(None)
 
     def test_closing_saves_the_size_and_logs_an_unfinished_action(self) -> None:
         self.window._run_in_thread = lambda work, done: None  # systemctl does not return

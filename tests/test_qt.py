@@ -13,7 +13,7 @@ from lssm import services
 from lssm.config import parse_args
 from lssm.prefs import JOURNAL_LINES_RANGE, PrefsStore
 from lssm.scripts import ElevationError, Script
-from lssm.uicommon import TERMINATED_NOTE
+from lssm.uicommon import SHORTCUTS, TERMINATED_NOTE
 
 try:
     from lssm.qt import dialogs
@@ -193,6 +193,38 @@ class MainWindowTests(QtTest):
         window._populate_services()
         window._select_service("a.timer")
         self.assertNotIn(".service", window.d_name.text())
+
+    def test_every_shortcut_has_an_action(self) -> None:
+        window = self.open_window()
+        for _title, items in SHORTCUTS:
+            for keys, _description, action in items:
+                if action is not None:
+                    self.assertIn(action, window.act, keys)
+        accels = [s.toString() for s in window.act["svc-toggle-active"].shortcuts()]
+        self.assertEqual(sorted(accels), ["Ctrl+Enter", "Ctrl+Return"])
+        self.assertIn("Ctrl+?", [s.toString() for s in window.act["shortcuts"].shortcuts()])
+
+    def test_plain_keys(self) -> None:
+        window = self.open_window()
+        window._focus_current_list()
+
+        def press(key: str) -> None:
+            self.assertIn(key, window.plain_shortcuts)
+            window.plain_shortcuts[key].activated.emit()
+
+        press("a")
+        self.assertEqual(window.services.pinned, ["cron"])
+        press("Delete")
+        self.assertEqual(window.services.pinned, [])
+        press("slash")
+        self.assertTrue(window.search_bar.isVisible())
+        press("Escape")
+        self.assertFalse(window.search_bar.isVisible())
+        self.assertEqual(window.plain_shortcuts["question"].key().toString(), "?")
+        with mock.patch.object(window, "_edit_script") as edit:
+            press("s")
+            press("a")
+        edit.assert_called_once_with(None)
 
     def test_status_is_shown_as_it_is(self) -> None:
         window = self.open_window()

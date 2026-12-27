@@ -17,8 +17,8 @@ from ..prefs import PrefsStore  # noqa: E402
 from ..scripts import Script  # noqa: E402
 from ..services import unit_suffix  # noqa: E402
 from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, UNIT_COLORS,  # noqa: E402
-                        active_color, audit_note, metric_texts, scripts_empty_text,
-                        services_empty_text)
+                        active_color, audit_note, metric_texts, plain_key_action,
+                        scripts_empty_text, services_empty_text)
 from ..windowlogic import MainWindowLogic  # noqa: E402
 from . import dialogs  # noqa: E402
 from .listview import CellUpdate, ListRow, ListView, text_cell  # noqa: E402
@@ -167,11 +167,15 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
             "refresh": a("refresh", self.on_refresh),
             "search": a("search", self.open_search),
             "toggle-view": a("toggle-view", self.toggle_view),
+            "focus-switcher": a("focus-switcher", self._focus_switcher),
+            "escape": a("escape", self._on_escape),
             "clear-config": a("clear-config", self.on_clear_config),
             "svc-toggle-active": a("svc-toggle-active", self.on_svc_toggle_active),
             "svc-restart": a("svc-restart", lambda: self.on_svc_action("restart")),
             "svc-toggle-enabled": a("svc-toggle-enabled", self.on_svc_toggle_enabled),
             "svc-pin": a("svc-pin", self.on_svc_pin_toggle),
+            "pin": a("pin", self._pin_selected),
+            "unpin": a("unpin", self._unpin_selected),
             "svc-logs": a("svc-logs", self.on_svc_logs),
             "svc-status": a("svc-status", self.on_svc_status),
             "script-run": a("script-run", self.on_script_run),
@@ -872,58 +876,26 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         mods = state & Gtk.accelerator_get_default_mod_mask()
         if mods & ~Gdk.ModifierType.SHIFT_MASK:
             return False
-        key = Gdk.keyval_to_lower(keyval)
-        services = self.current_view == "services"
-        app = self.get_application()
-
-        def act(name: str) -> None:
-            action = self.act.get(name)
-            if action is not None and action.get_enabled():
-                action.activate(None)
-
-        if key == Gdk.KEY_q:
-            app.activate_action("quit", None)
-        elif key in (Gdk.KEY_h, Gdk.KEY_question):
-            app.activate_action("shortcuts", None)
-        elif key == Gdk.KEY_s:
-            self.toggle_view()
-        elif key in (Gdk.KEY_f, Gdk.KEY_slash):
-            self.open_search()
-        elif key == Gdk.KEY_r:
-            act("refresh")
-        elif key == Gdk.KEY_c:
-            act("clear-config")
-        elif key == Gdk.KEY_d:
-            state = self.act["show-resources"].get_state().get_boolean()
-            self.act["show-resources"].change_state(GLib.Variant.new_boolean(not state))
-        elif key == Gdk.KEY_p:
-            button = self.switcher.get_first_child()
-            if button is not None and not services:
-                button = button.get_next_sibling() or button
-            if button is not None:
-                button.grab_focus()
-        elif key == Gdk.KEY_Escape:
-            if self.query or self.search_bar.get_search_mode():
-                self.close_search()
-            else:
-                self._focus_current_list()
-        elif key == Gdk.KEY_a:
-            if services:
-                self._pin_selected()
-            else:
-                act("script-add")
-        elif key in (Gdk.KEY_x, Gdk.KEY_Delete):
-            if services:
-                self._unpin_selected()
-            else:
-                act("script-remove")
-        elif key == Gdk.KEY_j and services:
-            act("svc-logs")
-        elif key == Gdk.KEY_i and services:
-            act("svc-status")
-        else:
+        name = plain_key_action(Gdk.keyval_name(Gdk.keyval_to_lower(keyval)) or "", self.current_view)
+        if name is None:
             return False
+        action = self.act.get(name) or self.get_application().lookup_action(name)
+        if action.get_enabled():
+            action.activate(None)
         return True
+
+    def _focus_switcher(self) -> None:
+        button = self.switcher.get_first_child()
+        if button is not None and self.current_view == "scripts":
+            button = button.get_next_sibling() or button
+        if button is not None:
+            button.grab_focus()
+
+    def _on_escape(self) -> None:
+        if self.query or self.search_bar.get_search_mode():
+            self.close_search()
+        else:
+            self._focus_current_list()
 
     def _on_closed(self) -> None:
         self._destroyed = True  # results of a refresh still running are dropped

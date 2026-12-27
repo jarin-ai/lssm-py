@@ -14,7 +14,7 @@ from .. import APP_ID, APP_NAME, __version__  # noqa: E402
 from ..config import Options  # noqa: E402
 from ..prefs import THEMES, PrefsStore  # noqa: E402
 from ..toolkits import TOOLKIT_GTK, TOOLKITS, is_available, request_restart  # noqa: E402
-from ..uicommon import SHORTCUTS, STATUS_COLORS, toolkit_change_message  # noqa: E402
+from ..uicommon import SHORTCUTS, STATUS_COLORS, accelerators, toolkit_change_message  # noqa: E402
 from .dialogs import connect_window_closed  # noqa: E402
 from .theme import ThemeManager  # noqa: E402
 from .window import MainWindow  # noqa: E402
@@ -31,14 +31,11 @@ CSS = (f"""
 .running-indicator {{ color: #2ec27e; font-weight: bold; }}
 """)
 
+APP_ACTIONS = ("quit", "shortcuts")  # the others with a shortcut are window actions
 ACCELS = {
-    "app.quit": ["<Ctrl>q"],
-    "app.shortcuts": ["F1", "<Ctrl>question"],
-    "win.search": ["<Ctrl>f"],
-    "win.refresh": ["F5"],
-    "win.svc-toggle-active": ["<Ctrl>Return", "<Ctrl>KP_Enter"],
-    "win.svc-restart": ["<Ctrl>r"],
-    "win.svc-toggle-enabled": ["<Ctrl>e"],
+    f"{'app' if action in APP_ACTIONS else 'win'}.{action}":
+        keys + [key.replace("Return", "KP_Enter") for key in keys if "Return" in key]
+    for action, keys in accelerators().items()
 }
 
 
@@ -51,7 +48,7 @@ def build_shortcuts_window(parent: Gtk.Window) -> Gtk.ShortcutsWindow:
     for title, items in SHORTCUTS:
         shortcuts = "".join(
             f'<child><object class="GtkShortcutsShortcut">{prop("accelerator", accel)}'
-            f'{prop("title", desc)}</object></child>' for accel, desc in items)
+            f'{prop("title", desc)}</object></child>' for accel, desc, _action in items)
         groups.append(f'<child><object class="GtkShortcutsGroup">{prop("title", title)}'
                       f'{shortcuts}</object></child>')
     ui = ('<interface><object class="GtkShortcutsWindow" id="shortcuts">'

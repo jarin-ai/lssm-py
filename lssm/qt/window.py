@@ -12,7 +12,8 @@ from ..scripts import Script
 from ..services import unit_suffix
 from ..toolkits import TOOLKIT_QT, TOOLKITS, is_available, label, request_restart
 from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, SHORTCUTS, STATUS_COLORS,
-                        UNIT_COLORS, accel_label, active_color, audit_note, metric_texts,
+                        UNIT_COLORS, accel_label, accelerators, active_color, audit_note, metric_texts,
+                        plain_key_action, plain_keys,
                         scripts_empty_text, services_empty_text, toolkit_change_message)
 from ..windowlogic import MainWindowLogic
 from . import dialogs
@@ -39,6 +40,13 @@ STATUS_ICONS = {
     "warning": (("dialog-warning",), SP.SP_MessageBoxWarning),
     "error": (("dialog-error",), SP.SP_MessageBoxCritical),
 }
+
+
+def _key_sequences(accel: str) -> list[QtGui.QKeySequence]:
+    """An accelerator in GTK syntax for Qt, which calls the main Enter key "Return"."""
+    name = accel_label(accel)
+    names = [name.replace("Enter", "Return"), name] if "Return" in accel else [name]
+    return [QtGui.QKeySequence(n) for n in names]
 
 
 def _bold(font: QtGui.QFont) -> QtGui.QFont:
@@ -288,15 +296,11 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
     # ------------------------------------------------------------------
     # Actions
     # ------------------------------------------------------------------
-    def _action(self, text: str, slot: Callable, shortcuts: tuple[str, ...] = (),
-                icon_: QtGui.QIcon | None = None, tip: str | None = None,
+    def _action(self, text: str, slot: Callable, icon_: QtGui.QIcon | None = None, tip: str | None = None,
                 checkable: bool = False, checked: bool = False) -> QtGui.QAction:
         action = QtGui.QAction(text, self)
         if icon_ is not None:
             action.setIcon(icon_)
-        if shortcuts:
-            action.setShortcuts([QtGui.QKeySequence(s) for s in shortcuts])
-            action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
         if tip:
             action.setToolTip(tip)
         if checkable:
@@ -305,56 +309,63 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
             action.toggled.connect(slot)
         else:
             action.triggered.connect(lambda _checked=False: slot())
-        self.addAction(action)  # shortcuts work regardless of the visible page
+        self.addAction(action)  # its shortcuts work regardless of the visible page
         return action
 
     def _build_actions(self) -> None:
         a = self._action
         prefs = self.settings.prefs
         self.act = {
-            "refresh": a("&Refresh", self.on_refresh, ("F5",)),
-            "search": a("&Search", self.open_search, ("Ctrl+F",)),
+            "refresh": a("&Refresh", self.on_refresh),
+            "search": a("&Search", self.open_search),
+            "toggle-view": a("Switch View", self.toggle_view),
+            "focus-switcher": a("Focus the View Switcher", self._focus_switcher),
+            "escape": a("Clear Filter", self._on_escape),
+            "pin": a("Pin", self._pin_selected),
+            "unpin": a("Unpin", self._unpin_selected),
             "clear-config": a("&Clear Config && Logs…", self.on_clear_config),
             "open-config-dir": a("&Open Config Folder", self.on_open_config_dir),
-            "svc-toggle-active": a("&Start", self.on_svc_toggle_active, ("Ctrl+Return", "Ctrl+Enter"),
+            "svc-toggle-active": a("&Start", self.on_svc_toggle_active,
                                    icon("media-playback-start", SP.SP_MediaPlay),
                                    "Start / stop the service (Ctrl+Enter)"),
-            "svc-restart": a("&Restart", lambda: self.on_svc_action("restart"), ("Ctrl+R",),
+            "svc-restart": a("&Restart", lambda: self.on_svc_action("restart"),
                              icon("view-refresh", SP.SP_BrowserReload), "Restart the service (Ctrl+R)"),
-            "svc-toggle-enabled": a("&Enable", self.on_svc_toggle_enabled, ("Ctrl+E",),
+            "svc-toggle-enabled": a("&Enable", self.on_svc_toggle_enabled,
                                     icon("object-select", SP.SP_DialogApplyButton),
                                     "Enable / disable start at boot (Ctrl+E)"),
-            "svc-pin": a("&Pin", self.on_svc_pin_toggle, (), pin_icon(C_ACCENT),
+            "svc-pin": a("&Pin", self.on_svc_pin_toggle, pin_icon(C_ACCENT),
                          "Pin to / unpin from the top of the list (a / x)"),
-            "svc-logs": a("&Logs", self.on_svc_logs, (),
+            "svc-logs": a("&Logs", self.on_svc_logs,
                           icon(("text-x-generic", "text-x-log"), SP.SP_FileDialogContentsView),
                           "Show journalctl logs (j)"),
-            "svc-status": a("S&tatus", self.on_svc_status, (),
+            "svc-status": a("S&tatus", self.on_svc_status,
                             icon("dialog-information", SP.SP_MessageBoxInformation),
                             "Show systemctl status (i, Enter)"),
-            "script-run": a("&Run", self.on_script_run, (),
+            "script-run": a("&Run", self.on_script_run,
                             icon("media-playback-start", SP.SP_MediaPlay),
                             "Run the selected script (Enter)"),
-            "script-run-admin": a("Run as &Admin", lambda: self.on_script_run(as_admin=True), (),
+            "script-run-admin": a("Run as &Admin", lambda: self.on_script_run(as_admin=True),
                                   icon(("dialog-password", "security-high"), SP.SP_VistaShield),
                                   "Run the selected script as administrator with sudo (Shift+Enter)"),
-            "script-add": a("&Add…", self.on_script_add, (),
+            "script-add": a("&Add…", self.on_script_add,
                             icon("list-add", SP.SP_FileDialogNewFolder), "Add a script (a)"),
-            "script-edit": a("&Edit…", self.on_script_edit, (),
+            "script-edit": a("&Edit…", self.on_script_edit,
                              icon(("document-edit", "document-properties"), SP.SP_FileDialogDetailedView),
                              "Edit the selected script"),
-            "script-remove": a("Re&move", self.on_script_remove, (),
+            "script-remove": a("Re&move", self.on_script_remove,
                                icon(("user-trash", "edit-delete"), SP.SP_TrashIcon),
                                "Remove the selected script from config (x, Delete)"),
-            "shortcuts": a("&Keyboard Shortcuts", self.show_shortcuts, ("F1", "Ctrl+?")),
+            "shortcuts": a("&Keyboard Shortcuts", self.show_shortcuts),
             "about": a("&About", self.show_about),
-            "quit": a("&Quit", self.close, ("Ctrl+Q",)),
+            "quit": a("&Quit", self.close),
             "restart-app": a("Restart &Application", self.restart_app),
             "show-resources": a("Show &Resource Columns", self._set_resource_columns,
                                 checkable=True, checked=prefs.show_resources),
             "auto-refresh": a(f"&Auto-refresh every {AUTO_REFRESH_SECONDS} s", self._set_auto_refresh,
                               checkable=True, checked=prefs.auto_refresh),
         }
+        for name, keys in accelerators().items():
+            self.act[name].setShortcuts([sequence for key in keys for sequence in _key_sequences(key)])
 
         self.theme_group = QtGui.QActionGroup(self)
         self.theme_actions: dict[str, QtGui.QAction] = {}
@@ -378,32 +389,19 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         Text fields and spin boxes claim printable keys first, so these never
         fire while typing.
         """
-        def shortcut(keys: tuple[str, ...], slot: Callable[[], None]) -> None:
-            for key in keys:
-                sc = QtGui.QShortcut(QtGui.QKeySequence(key), self)
-                sc.setContext(Qt.ShortcutContext.WindowShortcut)
-                sc.activated.connect(slot)
+        def on_key(key: str) -> None:
+            name = plain_key_action(key, self.current_view)
+            if name is not None:
+                self.act[name].trigger()  # does nothing while the action is disabled
 
-        def act(name: str) -> Callable[[], None]:
-            def run() -> None:
-                if self.act[name].isEnabled():
-                    self.act[name].trigger()
-            return run
+        self.plain_shortcuts: dict[str, QtGui.QShortcut] = {}
+        for key in plain_keys():
+            shortcut = QtGui.QShortcut(QtGui.QKeySequence(accel_label(key)), self)
+            shortcut.activated.connect(lambda k=key: on_key(k))
+            self.plain_shortcuts[key] = shortcut
 
-        services = lambda: self.current_view == "services"  # noqa: E731
-        shortcut(("Q",), self.close)
-        shortcut(("H", "?"), self.show_shortcuts)
-        shortcut(("S",), self.toggle_view)
-        shortcut(("F", "/"), self.open_search)
-        shortcut(("R",), act("refresh"))
-        shortcut(("C",), act("clear-config"))
-        shortcut(("D",), self.act["show-resources"].toggle)
-        shortcut(("P",), lambda: self.tabs.tabBar().setFocus(Qt.FocusReason.ShortcutFocusReason))
-        shortcut(("Escape",), self._on_escape)
-        shortcut(("A",), lambda: self._pin_selected() if services() else act("script-add")())
-        shortcut(("X", "Delete"), lambda: self._unpin_selected() if services() else act("script-remove")())
-        shortcut(("J",), lambda: services() and act("svc-logs")())
-        shortcut(("I",), lambda: services() and act("svc-status")())
+    def _focus_switcher(self) -> None:
+        self.tabs.tabBar().setFocus(Qt.FocusReason.ShortcutFocusReason)
 
     # ------------------------------------------------------------------
     # UI construction
@@ -966,7 +964,7 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         parts = []
         for title, items in SHORTCUTS:
             rows = "".join(f"<tr><td style='padding:3px 18px 3px 0'><b>{esc(accel_label(keys))}</b></td>"
-                           f"<td style='padding:3px 0'>{esc(desc)}</td></tr>" for keys, desc in items)
+                           f"<td style='padding:3px 0'>{esc(desc)}</td></tr>" for keys, desc, _action in items)
             parts.append(f"<h3>{esc(title)}</h3><table>{rows}</table>")
         parts.append(f"<p style='color:{dim_color(self, 0.6)}'>Single-letter shortcuts work whenever "
                      "the text cursor is not in a text field.</p>")

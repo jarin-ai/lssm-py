@@ -23,8 +23,8 @@ from lssm.scripts import (ElevationError, Script, ScriptStore, build_run_argv, i
                           terminate_process_group)
 from lssm.services import ActionResult, ServiceInfo, ServiceStore, parse_show_output, past_tense
 from lssm.termtext import TerminalText
-from lssm.uicommon import (SHORTCUTS, TERMINATED_NOTE, accel_label, audit_note, classify_log_line,
-                           metric_texts, script_edit_hints,
+from lssm.uicommon import (SHORTCUTS, TERMINATED_NOTE, accel_label, accelerators, audit_note, classify_log_line,
+                           metric_texts, plain_key_action, script_edit_hints,
                            script_result_banner, script_result_status, scripts_count_text, scripts_empty_text,
                            service_action_cancelled, service_action_question, service_action_result,
                            service_action_running, services_count_text, services_empty_text,
@@ -80,7 +80,7 @@ class ConfigTests(TmpDirTest):
         text = build_parser().format_help()
         self.assertRegex(text, r"Shift\+Enter +Run the selected script as administrator")
         for _title, items in SHORTCUTS:
-            for _keys, description in items:
+            for _keys, description, _action in items:
                 self.assertIn(description, text)
 
     def test_scripts_dir_argument(self) -> None:
@@ -1050,6 +1050,21 @@ class UiCommonTests(unittest.TestCase):
         self.assertEqual(classify_log_line("Dec 10 x[1]: Permission denied"), "error")
         self.assertEqual(classify_log_line("Dec 10 x[1]: warning: low disk"), "warn")
         self.assertIsNone(classify_log_line("Dec 10 x[1]: started"))
+
+    def test_accelerators_work_while_typing(self) -> None:
+        accels = accelerators()
+        self.assertEqual(accels["search"], ["<Ctrl>f"])
+        self.assertEqual(accels["shortcuts"], ["F1", "<Ctrl>question"])
+        self.assertEqual(accels["svc-toggle-active"], ["<Ctrl>Return"])
+        self.assertNotIn("script-run-admin", accels)  # Shift+Enter belongs to the scripts list
+        self.assertNotIn("script-run", accels)
+
+    def test_plain_keys_depend_on_the_view(self) -> None:
+        self.assertEqual(plain_key_action("slash", "scripts"), "search")
+        self.assertEqual([plain_key_action("a", view) for view in ("services", "scripts")], ["pin", "script-add"])
+        self.assertEqual([plain_key_action("j", view) for view in ("services", "scripts")], ["svc-logs", None])
+        for key in ("F5", "Return", "Menu", "z"):  # an accelerator, keys of the lists, an unused key
+            self.assertIsNone(plain_key_action(key, "services"), key)
 
     def test_accel_label(self) -> None:
         self.assertEqual(accel_label("f slash <Ctrl>f"), "F, /, Ctrl+F")
