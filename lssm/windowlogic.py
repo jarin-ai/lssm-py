@@ -93,13 +93,16 @@ class MainWindowLogic:
         else:
             self.set_status("Refreshing systemd cache…", busy=True)
             self.refresh_services(then=lambda: self.set_status("Services view active. Systemd cache refreshed."))
+        self._update_actions()
         self._update_counts()
         self._defer(self._focus_current_list)
 
     def _update_actions(self) -> None:
         """Enable the actions that fit the selection; label the state-dependent ones."""
         # The views may not exist yet while the window is being built.
-        name = self.selected_service() if hasattr(self, "svc_view") else None
+        # In the Scripts view the shortcuts must not act on the service selected in the hidden list.
+        name = (self.selected_service() if hasattr(self, "svc_view") and self.current_view == "services"
+                else None)
         has_script = hasattr(self, "scr_view") and self.selected_script() is not None
         for key in SERVICE_CONTROL_ACTIONS:
             self._set_action_enabled(key, name is not None and name not in self.busy)
