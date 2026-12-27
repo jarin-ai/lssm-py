@@ -695,6 +695,15 @@ class PrefsTests(TmpDirTest):
         self.assertIsNone(store.update(journal_lines=50))
         self.assertEqual(prefs.PrefsStore(path).prefs, store.prefs)
 
+    def test_store_keeps_what_another_window_saved(self) -> None:
+        path = self.tmp / "lssm-gui.conf"
+        first, second = prefs.PrefsStore(path), prefs.PrefsStore(path)
+        first.update(theme="dark")
+        second.update(window_width=900)
+        saved = prefs.load_prefs(path)
+        self.assertEqual((saved.theme, saved.window_width), ("dark", 900))
+        self.assertEqual(second.prefs.theme, "system")  # what the second window still shows
+
     def test_store_reports_write_error(self) -> None:
         blocker = self.tmp / "file"
         blocker.write_text("")

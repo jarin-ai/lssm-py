@@ -97,11 +97,12 @@ def format_prefs(prefs: Preferences) -> str:
     return "\n".join(lines) + "\n"
 
 
-def load_prefs(path: Path) -> Preferences:
+def load_prefs(path: Path, default: Preferences = Preferences()) -> Preferences:
+    """The settings saved in ``path``, or ``default`` if it cannot be read."""
     try:
         return parse_prefs(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError):
-        return Preferences()
+        return default
 
 
 def save_prefs(path: Path, prefs: Preferences) -> None:
@@ -121,8 +122,10 @@ class PrefsStore:
         if new == self.prefs:
             return None
         self.prefs = new
+        # Another window may have saved other settings meanwhile: change only these in the file.
+        saved = replace(load_prefs(self.path, default=new), **changes).normalized()
         try:
-            save_prefs(self.path, new)
+            save_prefs(self.path, saved)
         except OSError as exc:
             return f"cannot save settings to {self.path}: {exc}"
         return None
