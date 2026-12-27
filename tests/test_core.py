@@ -496,6 +496,16 @@ class ScriptTests(TmpDirTest):
         store.remove("b")
         self.assertEqual(store.config_file.read_text(), "a=~/a.sh\n")  # the line stays as written
 
+    def test_a_hand_written_relative_path_is_relative_to_home(self) -> None:
+        store = ScriptStore(self.tmp / "scripts.conf", self.audit, self.tmp)
+        store.config_file.write_text("a=bin/a.sh\n")
+        store.load()
+        self.assertEqual(store.scripts[0].path, str(self.tmp / "bin/a.sh"))
+
+    def test_an_equals_sign_comes_before_a_colon(self) -> None:
+        # Like lssm-tui, which reads the same file.
+        self.assertEqual(parse_scripts("b:/opt/run=fast.sh\n"), [Script("b:/opt/run", "fast.sh")])
+
     def test_add_update_rename_remove(self) -> None:
         store = ScriptStore(self.tmp / "scripts.conf", self.audit, self.tmp)
         store.load()

@@ -25,20 +25,20 @@ class Script:
         return os.path.isfile(self.path)
 
 
-def expand_home(path: str, home: Path) -> str:
-    """Replace a leading ``~`` by the real user's home (``$HOME`` is root's under ``sudo``)."""
-    return str(home) + path[1:] if path == "~" or path.startswith("~/") else path
+def absolute_path(path: str, home: Path) -> str:
+    """``path`` with a leading ``~`` expanded, and taken relative to ``home`` if it is relative.
+
+    ``home`` is the real user's (``$HOME`` is root's under ``sudo``).  The working directory
+    is not used: it is arbitrary when the app is started from a menu.
+    """
+    if path == "~" or path.startswith("~/"):
+        return str(home) + path[1:]
+    return os.path.join(str(home), path)  # an absolute path stays as it is
 
 
 def normalize_path(path: str, home: Path) -> str:
-    """Expand a leading ``~`` to the real user's home and resolve like ``realpath -m``.
-
-    Relative paths are taken relative to ``home``, not to the working
-    directory, which is arbitrary when the app is started from a menu.
-    """
-    path = expand_home(path.strip(), home)
-    if path and not os.path.isabs(path):
-        path = os.path.join(str(home), path)
+    """:func:`absolute_path`, resolved like ``realpath -m``."""
+    path = absolute_path(path.strip(), home)
     try:
         return os.path.realpath(path)
     except (OSError, ValueError):
@@ -92,6 +92,7 @@ def _parse_line(line: str) -> Script | None:
     line = fsutil.displayed(line).strip()
     if line.startswith("#"):
         return None
+    # "=" wins over an earlier ":", as in lssm-tui.
     name, _sep, path = line.partition("=" if "=" in line else ":")
     name, path = name.strip(), path.strip()
     return Script(name, path) if name and path else None
@@ -150,7 +151,7 @@ class ScriptStore:
         self.scripts: list[Script] = []
 
     def load(self) -> None:
-        self.scripts = [Script(s.name, expand_home(s.path, self.home))
+        self.scripts = [Script(s.name, absolute_path(s.path, self.home))
                         for s in parse_scripts(fsutil.read_config(self.config_file))]
 
     def find(self, name: str) -> Script | None:
