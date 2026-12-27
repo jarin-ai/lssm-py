@@ -22,6 +22,7 @@ from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, UNIT_COLORS,  #
                         services_count_text, services_empty_text)
 from ..windowlogic import MainWindowLogic  # noqa: E402
 from . import dialogs  # noqa: E402
+from .listview import CellUpdate, ListRow, ListView, text_cell  # noqa: E402
 
 STATUS_ICONS = {
     "info": "dialog-information-symbolic",
@@ -29,27 +30,6 @@ STATUS_ICONS = {
     "warning": "dialog-warning-symbolic",
     "error": "dialog-error-symbolic",
 }
-
-
-class ListRow(GObject.Object):
-    """One row of the services or scripts list (a ``Gio.ListStore`` item)."""
-
-    __gtype_name__ = "LssmListRow"
-
-    def __init__(self, name: str, path: str = "", separator: bool = False,
-                 exists: bool = True) -> None:
-        super().__init__()
-        self.name = name            # service or script name
-        self.path = path            # script path (scripts list only)
-        self.separator = separator  # the "pinned · systemctl" divider (services list only)
-        # Whether the script file exists, checked when the list is filled
-        # rather than on every cell bind (scripts list only).
-        self.exists = exists
-
-
-# Builds a cell widget / fills it from (widget, row, row is selected).
-CellSetup = Callable[[], Gtk.Widget]
-CellUpdate = Callable[[Gtk.Widget, ListRow, bool], None]
 
 
 def _icon_button(icon: str, label: str, tooltip: str, action: str) -> tuple[Gtk.Button, Gtk.Label, Gtk.Image]:
@@ -155,8 +135,6 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         self._visible_services: tuple[list[str], list[str]] = ([], [])
         self._close_confirmed = False
         self._confirming_close = False
-        # Bound cells per list, each with the function that re-fills it.
-        self._cells: dict[Gtk.ColumnView, dict[Gtk.ListItem, Callable[[Gtk.ListItem], None]]] = {}
 
         prefs = settings.prefs
         # GTK 4 keeps the default size at the last non-maximized size.
@@ -185,7 +163,7 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
             notice or "Ready.", "warning" if notice else "info"))
         self._initialized = True
         # GTK 4 would otherwise focus the first focusable widget: a selectable label.
-        self.set_focus(self.svc_view)
+        self.set_focus(self.svc_view.widget)
 
     # ------------------------------------------------------------------
     # Actions
@@ -325,32 +303,30 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
 
     # -- services page ----------------------------------------------------
     def _build_services_page(self) -> Gtk.Widget:
-        self.svc_store = Gio.ListStore.new(ListRow)
-        self.svc_sel = Gtk.SingleSelection(model=self.svc_store, autoselect=False, can_unselect=True)
-        self.svc_sel.connect("selection-changed", self._on_service_selection_changed)
-        view = self._new_column_view(self.svc_sel)
-        view.connect("activate", self._on_service_activated)
+        view = ListView(self._popup_context_menu)
+        view.selection.connect("selection-changed", self._on_service_selection_changed)
+        view.widget.connect("activate", self._on_service_activated)
         self.svc_view = view
 
-        col = self._add_column
+        col = view.add_column
 
         def metric(title: str, min_width: int, update: CellUpdate) -> Gtk.ColumnViewColumn:
             """A right-aligned numeric column (header included)."""
-            return col(view, title, self._text_cell(min_width=min_width, xalign=1.0), update, align_end=True)
+            return col(title, text_cell(min_width=min_width, xalign=1.0), update, align_end=True)
 
-        col(view, "", lambda: Gtk.Image(icon_name="view-pin-symbolic"), self._cell_pin,
+        col("", lambda: Gtk.Image(icon_name="view-pin-symbolic"), self._cell_pin,
             fixed_width=28, resizable=False)
-        col(view, "Service", self._text_cell(min_width=200), self._cell_name, fixed_width=240)
-        col(view, "State", self._text_cell(min_width=110), self._cell_active)
-        col(view, "Startup", self._text_cell(min_width=90), self._cell_unit)
+        col("Service", text_cell(min_width=200), self._cell_name, fixed_width=240)
+        col("State", text_cell(min_width=110), self._cell_active)
+        col("Startup", text_cell(min_width=90), self._cell_unit)
         self.res_columns = [
             metric("CPU", 60, self._cell_cpu),
             metric("Memory", 80, self._cell_mem),
             metric("PID", 60, self._cell_pid),
         ]
-        col(view, "Description", self._text_cell(min_width=200), self._cell_desc, expand=True)
+        col("Description", text_cell(min_width=200), self._cell_desc, expand=True)
 
-        scrolled = Gtk.ScrolledWindow(hexpand=True, vexpand=True, child=view)
+        scrolled = Gtk.ScrolledWindow(hexpand=True, vexpand=True, child=view.widget)
 
         # Empty / loading states
         self.svc_stack = Gtk.Stack(vexpand=True)
@@ -425,24 +401,22 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
 
     # -- scripts page -----------------------------------------------------
     def _build_scripts_page(self) -> Gtk.Widget:
-        self.scr_store = Gio.ListStore.new(ListRow)
-        self.scr_sel = Gtk.SingleSelection(model=self.scr_store, autoselect=False, can_unselect=True)
-        self.scr_sel.connect("selection-changed", lambda *_: self._on_script_selected())
-        view = self._new_column_view(self.scr_sel)
-        view.connect("activate", lambda *_: self.on_script_run())
+        view = ListView(self._popup_context_menu)
+        view.selection.connect("selection-changed", lambda *_: self._on_script_selected())
+        view.widget.connect("activate", lambda *_: self.on_script_run())
         # Capture phase: Shift+Enter must be seen before the list's own key bindings.
         keys = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
         keys.connect("key-pressed", self._on_scripts_key_press)
-        view.add_controller(keys)
+        view.widget.add_controller(keys)
         self.scr_view = view
 
-        col = self._add_column
-        col(view, "", Gtk.Image, self._cell_script_icon, fixed_width=28, resizable=False)
-        col(view, "Script", self._text_cell(min_width=200), self._cell_script_name)
-        col(view, "Path", self._text_cell(ellipsize=Pango.EllipsizeMode.MIDDLE),
+        col = view.add_column
+        col("", Gtk.Image, self._cell_script_icon, fixed_width=28, resizable=False)
+        col("Script", text_cell(min_width=200), self._cell_script_name)
+        col("Path", text_cell(ellipsize=Pango.EllipsizeMode.MIDDLE),
             self._cell_script_path, expand=True)
 
-        scrolled = Gtk.ScrolledWindow(hexpand=True, vexpand=True, child=view)
+        scrolled = Gtk.ScrolledWindow(hexpand=True, vexpand=True, child=view.widget)
 
         add_btn = Gtk.Button(label="_Add Script…", use_underline=True, action_name="win.script-add")
         add_btn.add_css_class("suggested-action")
@@ -491,144 +465,8 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         return page
 
     # ------------------------------------------------------------------
-    # List views and cells
+    # Cell contents
     # ------------------------------------------------------------------
-    def _new_column_view(self, selection: Gtk.SingleSelection) -> Gtk.ColumnView:
-        view = Gtk.ColumnView(model=selection, reorderable=False)
-        self._cells[view] = {}
-        self._add_context_menu(view)
-        return view
-
-    def _add_column(self, view: Gtk.ColumnView, title: str, setup: CellSetup, update: CellUpdate, *,
-                    expand: bool = False, fixed_width: int = 0, resizable: bool = True,
-                    align_end: bool = False) -> Gtk.ColumnViewColumn:
-        """Append a column whose cells are built by ``setup`` and filled by ``update``.
-
-        A cell is re-filled when its row is (un)selected, and bound cells are
-        remembered so that _refresh_cells() can re-fill them when the data
-        behind them (service state, …) changes.
-        ``align_end`` right-aligns the header title (for right-aligned values).
-        """
-        cells = self._cells[view]
-
-        def fill(item: Gtk.ListItem) -> None:
-            update(item.get_child(), item.get_item(), item.get_selected())
-
-        def setup_cell(_f, item: Gtk.ListItem) -> None:
-            item.set_child(setup())
-            item.connect("notify::selected", lambda it, _p: it.get_item() is not None and fill(it))
-
-        def bind(_f, item: Gtk.ListItem) -> None:
-            cells[item] = fill
-            fill(item)
-
-        factory = Gtk.SignalListItemFactory()
-        factory.connect("setup", setup_cell)
-        factory.connect("bind", bind)
-        factory.connect("unbind", lambda _f, item: cells.pop(item, None))
-        column = Gtk.ColumnViewColumn(title=title, factory=factory, expand=expand, resizable=resizable)
-        if fixed_width:
-            column.set_fixed_width(fixed_width)
-        view.append_column(column)
-        if align_end:
-            self._align_header_end(view, title)
-        return column
-
-    @staticmethod
-    def _align_header_end(view: Gtk.ColumnView, title: str) -> None:
-        """Right-align the header title ``title``.
-
-        Gtk.ColumnViewColumn has no header alignment API, so this finds the
-        title label inside the header row and moves its box to the end. It does
-        nothing if GTK lays the header out differently.
-        """
-        pending = [view.get_first_child()]  # the header row comes first
-        while pending:
-            widget = pending.pop()
-            if widget is None:
-                continue
-            if isinstance(widget, Gtk.Label) and widget.get_label() == title:
-                widget.get_parent().set_halign(Gtk.Align.END)
-                return
-            pending += [widget.get_first_child(), widget.get_next_sibling()]
-
-    @staticmethod
-    def _text_cell(min_width: int = 0, xalign: float = 0.0,
-                   ellipsize: Pango.EllipsizeMode = Pango.EllipsizeMode.END) -> CellSetup:
-        def setup() -> Gtk.Label:
-            label = Gtk.Label(xalign=xalign, ellipsize=ellipsize)
-            if min_width:
-                label.set_size_request(min_width, -1)
-            return label
-        return setup
-
-    def _refresh_cells(self, view: Gtk.ColumnView) -> None:
-        """Re-fill the visible cells of ``view`` from the current data."""
-        for item, fill in list(self._cells[view].items()):
-            fill(item)
-
-    def _select_row(self, view: Gtk.ColumnView, position: int) -> None:
-        """Select ``position``, scroll it into view and move the keyboard cursor there."""
-        if hasattr(view, "scroll_to"):  # GTK >= 4.12
-            view.scroll_to(position, None, Gtk.ListScrollFlags.FOCUS | Gtk.ListScrollFlags.SELECT, None)
-        else:
-            self._select_row_compat(view, position)
-
-    def _select_row_compat(self, view: Gtk.ColumnView, position: int) -> None:
-        """GTK < 4.12 version of _select_row(): Gtk.ColumnView has no scroll_to()."""
-        view.get_model().set_selected(position)
-        # The inner list's "list.scroll-to-item" action is reachable from any of its cells.
-        anchor = next((item.get_child() for item in self._cells[view]), None)
-        if anchor is not None:
-            anchor.activate_action("list.scroll-to-item", GLib.Variant("u", position))
-        # Like scroll_to(FOCUS): move the keyboard cursor only if the list has the focus.
-        if view.get_state_flags() & Gtk.StateFlags.FOCUS_WITHIN:
-            row = self._row_widget(view, position)
-            if row is not None:
-                row.grab_focus()
-
-    def _rows(self, view: Gtk.ColumnView) -> dict[Gtk.Widget, int]:
-        """The row widgets of ``view`` that show bound items, with their positions."""
-        rows: dict[Gtk.Widget, int] = {}
-        for item in self._cells[view]:
-            widget = item.get_child()
-            while widget is not None and widget is not view:
-                parent = widget.get_parent()
-                if isinstance(parent, Gtk.ListView):  # the list inside the column view
-                    rows[widget] = item.get_position()
-                    break
-                widget = parent
-        return rows
-
-    def _row_widget(self, view: Gtk.ColumnView, position: int) -> Gtk.Widget | None:
-        """The row widget showing ``position``, if that row is currently bound."""
-        return next((row for row, pos in self._rows(view).items() if pos == position), None)
-
-    @staticmethod
-    def _is_divider(view: Gtk.ColumnView, position: int) -> bool:
-        row = view.get_model().get_item(position) if position >= 0 else None
-        return row is not None and row.separator
-
-    def _row_at(self, view: Gtk.ColumnView, x: float, y: float) -> int | None:
-        """Position of the row at (x, y) in ``view``'s coordinates, if any."""
-        rows = self._rows(view)
-        widget = view.pick(x, y, Gtk.PickFlags.DEFAULT)
-        while widget is not None and widget is not view:
-            if widget in rows:
-                return rows[widget]
-            widget = widget.get_parent()
-        return None
-
-    def _row_bounds(self, view: Gtk.ColumnView, position: int):
-        """Bounds of the row at ``position`` in ``view``'s coordinates, if it is shown."""
-        row = self._row_widget(view, position)
-        if row is not None and row.get_mapped():
-            ok, rect = row.compute_bounds(view)
-            if ok:
-                return rect
-        return None
-
-    # -- cell contents ---------------------------------------------------------
     def _cell_pin(self, image: Gtk.Image, row: ListRow, _selected: bool) -> None:
         image.set_visible(not row.separator and self.services.is_pinned(row.name))
 
@@ -735,7 +573,7 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
             pinned, system = self._visible_services
             text = services_count_text(len(pinned) + len(system), len(pinned), self.query)
         else:
-            text = scripts_count_text(self.scr_store.get_n_items(), len(self.scripts.scripts), self.query)
+            text = scripts_count_text(self.scr_view.store.get_n_items(), len(self.scripts.scripts), self.query)
         self.counts_label.set_text(text)
 
     # ------------------------------------------------------------------
@@ -757,10 +595,10 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
             if pinned and system:
                 rows.append(ListRow("", separator=True))
             rows += [ListRow(name) for name in system]
-            self.svc_store.splice(0, self.svc_store.get_n_items(), rows)
+            self.svc_view.set_rows(rows)
             self._select_service(selected or (visible[0] if visible else None))
         else:
-            self._refresh_cells(self.svc_view)
+            self.svc_view.refresh()
 
         if not self._refresher.loaded:
             self.svc_stack.set_visible_child_name("loading")
@@ -775,15 +613,15 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
 
     def _select_service(self, name: str | None) -> None:
         """Select ``name``, or the first service when it is not listed."""
-        if self.svc_store.get_n_items():  # the first row is never the divider
-            position = next((i for i, row in enumerate(self.svc_store)
+        if self.svc_view.store.get_n_items():  # the first row is never the divider
+            position = next((i for i, row in enumerate(self.svc_view.store)
                              if row.name == name and not row.separator), 0)
-            self._select_row(self.svc_view, position)
+            self.svc_view.select(position)
 
     def _on_service_selection_changed(self, selection: Gtk.SingleSelection,
                                       position: int, n_items: int) -> None:
         selected = selection.get_selected()
-        if self._is_divider(self.svc_view, selected):
+        if self.svc_view.is_divider(selected):
             # However the selection got here (arrows, Page Up/Down, Home/End, a
             # click), step over the divider in the direction of travel. The
             # changed range starts at the divider only when the selection moved
@@ -796,16 +634,16 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
 
     def _skip_divider(self, position: int, step: int) -> bool:
         # The divider is never the first or last row: position + step is a service.
-        if self.svc_sel.get_selected() == position and self._is_divider(self.svc_view, position):
-            self._select_row(self.svc_view, position + step)
+        if self.svc_view.selection.get_selected() == position and self.svc_view.is_divider(position):
+            self.svc_view.select(position + step)
         return GLib.SOURCE_REMOVE
 
     def _on_service_activated(self, _view, position: int) -> None:
-        if not self._is_divider(self.svc_view, position):
+        if not self.svc_view.is_divider(position):
             self.on_svc_status()
 
     def selected_service(self) -> str | None:
-        row = self.svc_sel.get_selected_item()
+        row = self.svc_view.selected_row
         if row is None or row.separator:
             return None
         return row.name
@@ -845,12 +683,11 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
     def _populate_scripts(self, select: str | None = None) -> None:
         selected = select or self.selected_script_name()
         visible = self.scripts.filtered(self.query)
-        self.scr_store.splice(0, self.scr_store.get_n_items(),
-                              [ListRow(s.name, s.path, exists=s.exists) for s in visible])
+        self.scr_view.set_rows([ListRow(s.name, s.path, exists=s.exists) for s in visible])
         if visible:
             self.scr_stack.set_visible_child_name("list")
             position = next((i for i, s in enumerate(visible) if s.name == selected), 0)
-            self._select_row(self.scr_view, position)
+            self.scr_view.select(position)
         else:
             self.scr_stack.set_visible_child_name("empty")
             title, subtitle = scripts_empty_text(len(self.scripts.scripts), self.scripts.config_file)
@@ -861,7 +698,7 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         self._update_counts()
 
     def selected_script_name(self) -> str | None:
-        row = self.scr_sel.get_selected_item()
+        row = self.scr_view.selected_row
         return row.name if row is not None else None
 
     def _on_script_selected(self) -> None:
@@ -902,7 +739,7 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         self.stack.set_visible_child_name("scripts" if self.current_view == "services" else "services")
 
     def _focus_current_list(self) -> bool:
-        (self.scr_view if self.current_view == "scripts" else self.svc_view).grab_focus()
+        (self.scr_view if self.current_view == "scripts" else self.svc_view).widget.grab_focus()
         return False
 
     def open_search(self) -> None:
@@ -994,7 +831,7 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         return self._destroyed
 
     def _refresh_service_rows(self) -> None:
-        self._refresh_cells(self.svc_view)
+        self.svc_view.refresh()
 
     # ------------------------------------------------------------------
     # Script actions
@@ -1029,32 +866,12 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
     # ------------------------------------------------------------------
     # Context menu
     # ------------------------------------------------------------------
-    def _add_context_menu(self, view: Gtk.ColumnView) -> None:
-        """Right click, the Menu key and Shift+F10 open the list's context menu."""
-        click = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
-        click.connect("pressed", self._on_list_right_click, view)
-        view.add_controller(click)
-        keys = Gtk.ShortcutController()
-        keys.add_shortcut(Gtk.Shortcut.new(
-            Gtk.ShortcutTrigger.parse_string("Menu|<Shift>F10"),
-            Gtk.CallbackAction.new(lambda widget, *_: self._popup_context_menu(widget))))
-        view.add_controller(keys)
-
-    def _on_list_right_click(self, gesture: Gtk.GestureClick, _n: int, x: float, y: float,
-                             view: Gtk.ColumnView) -> None:
-        gesture.set_state(Gtk.EventSequenceState.CLAIMED)
-        position = self._row_at(view, x, y)
-        if position is not None and not self._is_divider(view, position):
-            view.grab_focus()
-            self._select_row(view, position)
-        self._popup_context_menu(view, (x, y))
-
-    def _popup_context_menu(self, view: Gtk.ColumnView, at: tuple[float, float] | None = None) -> bool:
+    def _popup_context_menu(self, view: ListView, x: float, y: float) -> None:
         menu = Gio.Menu()
         if view is self.svc_view:
             name = self.selected_service()
             if name is None:
-                return False
+                return
             info = self.services.get(name)
             life = Gio.Menu()
             life.append("Stop" if info.is_active else "Start", "win.svc-toggle-active")
@@ -1080,14 +897,7 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
             more.append("Add Script…", "win.script-add")
             menu.append_section(None, more)
 
-        if at is None:  # from the keyboard: below the selected row
-            rect = self._row_bounds(view, view.get_model().get_selected())
-            if rect is not None:
-                at = (24, rect.get_y() + rect.get_height())
-            else:
-                at = (view.get_width() / 2, view.get_height() / 2)
-        _popover_at(menu, view, *at)
-        return True
+        _popover_at(menu, view.widget, x, y)
 
     # ------------------------------------------------------------------
     # Keyboard: single-letter shortcuts from the TUI (when not typing)

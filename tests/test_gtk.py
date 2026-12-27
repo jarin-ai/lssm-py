@@ -55,7 +55,7 @@ class MainWindowTests(unittest.TestCase):
             time.sleep(0.002)
 
     def select(self, position: int) -> None:
-        self.window.svc_sel.set_selected(position)
+        self.window.svc_view.selection.set_selected(position)
         while GLib.MainContext.default().iteration(False):  # the divider is skipped when idle
             pass
 
@@ -64,7 +64,7 @@ class MainWindowTests(unittest.TestCase):
 
     def test_the_divider_is_never_selected(self) -> None:
         window = self.window
-        self.assertEqual([row.name for row in window.svc_store], ["ssh", "", "acpid", "cron"])
+        self.assertEqual([row.name for row in window.svc_view.store], ["ssh", "", "acpid", "cron"])
         self.assertEqual(window.selected_service(), "ssh")
         self.select(1)  # down onto the divider
         self.assertEqual(window.selected_service(), "acpid")
@@ -74,13 +74,18 @@ class MainWindowTests(unittest.TestCase):
     def test_pinning_keeps_the_selection(self) -> None:
         self.select(3)
         self.press(Gdk.KEY_a)
-        self.assertEqual([row.name for row in self.window.svc_store], ["cron", "ssh", "", "acpid"])
+        self.assertEqual([row.name for row in self.window.svc_view.store], ["cron", "ssh", "", "acpid"])
         self.assertEqual(self.window.selected_service(), "cron")
         self.assertEqual(self.window.btn_pin_lbl.get_text(), "Unpin")
 
     def test_search_filters_the_list(self) -> None:
+        self.select(3)
+        self.window._apply_query("daemon")  # matches every description
+        self.window.services.pinned = []
+        self.window._populate_services()
+        self.assertEqual(self.window.selected_service(), "cron")  # the selection survives new rows
         self.window._apply_query("cron")
-        self.assertEqual([row.name for row in self.window.svc_store], ["cron"])
+        self.assertEqual([row.name for row in self.window.svc_view.store], ["cron"])
         self.window._apply_query("nothing")
         self.assertEqual(self.window.svc_stack.get_visible_child_name(), "empty")
 
