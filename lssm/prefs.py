@@ -115,19 +115,26 @@ class PrefsStore:
     def __init__(self, path: Path) -> None:
         self.path = path
         self.prefs = load_prefs(path)
+        self._unsaved: dict[str, object] = {}  # changes that could not be written yet
 
     def update(self, **changes) -> str | None:
-        """Apply and save ``changes``; returns an error message if saving failed."""
+        """Apply and save ``changes``; returns an error message if saving failed.
+
+        Changes that could not be saved are tried again with the next update.
+        """
         new = replace(self.prefs, **changes).normalized()
-        if new == self.prefs:
+        if new == self.prefs and not self._unsaved:
             return None
+        changes = {**self._unsaved, **changes}
         self.prefs = new
         # Another window may have saved other settings meanwhile: change only these in the file.
         saved = replace(load_prefs(self.path, default=new), **changes).normalized()
         try:
             save_prefs(self.path, saved)
         except OSError as exc:
+            self._unsaved = changes
             return f"cannot save settings to {self.path}: {exc}"
+        self._unsaved = {}
         return None
 
 

@@ -790,6 +790,19 @@ class PrefsTests(TmpDirTest):
         self.assertIn("cannot save settings", error)
         self.assertTrue(store.prefs.auto_refresh)  # still applied for this session
 
+    def test_store_retries_a_failed_save(self) -> None:
+        path = self.tmp / "lssm-gui.conf"
+        store = prefs.PrefsStore(path)
+        with mock.patch.object(fsutil, "write_text", side_effect=OSError("disk full")):
+            self.assertIn("disk full", store.update(theme="dark"))
+            self.assertIn("disk full", store.update(theme="dark"))
+        self.assertIsNone(store.update(window_width=900))
+        saved = prefs.load_prefs(path)
+        self.assertEqual((saved.theme, saved.window_width), ("dark", 900))
+        path.unlink()
+        store.update(window_width=900)  # nothing left to save
+        self.assertFalse(path.exists())
+
     def test_is_dark_name(self) -> None:
         for name in ("Adwaita-dark", "Mint-Y-Dark-Orange", "Mint-L-Darker-Teal", "Arc-Dark"):
             self.assertTrue(prefs.is_dark_name(name), name)
