@@ -17,9 +17,9 @@ from .prefs import PrefsStore
 from .refresh import ServiceRefresher
 from .scripts import Script, ScriptStore
 from .services import ServiceInfo, ServiceStore, journal, status
-from .uicommon import (AUTO_REFRESH_SECONDS, CONFIRMED_SERVICE_ACTIONS, script_result_status,
+from .uicommon import (AUTO_REFRESH_SECONDS, CONFIRMED_SERVICE_ACTIONS, pin_result, script_result_status,
                        scripts_count_text, service_action_cancelled, service_action_question,
-                       service_action_result, service_action_running, services_count_text)
+                       service_action_result, service_action_running, services_count_text, unpin_result)
 
 # Actions that need a selected service that has no action running.
 SERVICE_CONTROL_ACTIONS = ("svc-toggle-active", "svc-restart", "svc-toggle-enabled")
@@ -266,23 +266,23 @@ class MainWindowLogic:
 
     def _svc_pin(self, name: str) -> None:
         try:
-            msg = self.services.pin(name)
+            changed = self.services.pin(name)
         except OSError as exc:
             self.set_status(f"Error: cannot save {self.paths.config_file}: {exc}", "error")
             return
         self._populate_services()
         self._select_service(name)
-        self.set_status(msg, "success" if "pinned to top" in msg else "info")
+        self.set_status(*pin_result(name, changed))
 
     def _svc_unpin(self, name: str) -> None:
         try:
-            msg = self.services.unpin(name)
+            changed = self.services.unpin(name)
         except OSError as exc:
             self.set_status(f"Error: cannot save {self.paths.config_file}: {exc}", "error")
             return
         self._populate_services()
         self._select_service(name)
-        self.set_status(msg)
+        self.set_status(*unpin_result(name, changed))
 
     def on_svc_logs(self) -> None:
         name = self.selected_service()

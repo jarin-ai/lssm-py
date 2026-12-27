@@ -220,6 +220,16 @@ def service_action_cancelled(action: str, name: str) -> str:
     return f"Action cancelled: '{action}' on '{name}'."
 
 
+def pin_result(name: str, changed: bool) -> tuple[str, str]:
+    """Status after pinning ``name``."""
+    return (f"'{name}' pinned to top.", "success") if changed else (f"'{name}' is already pinned.", "info")
+
+
+def unpin_result(name: str, changed: bool) -> tuple[str, str]:
+    """Status after unpinning ``name``."""
+    return f"'{name}' unpinned." if changed else f"'{name}' is not pinned.", "info"
+
+
 def service_action_running(action: str, name: str) -> str:
     return f"Running systemctl {action} {name}…"
 

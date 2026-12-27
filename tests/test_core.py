@@ -440,11 +440,11 @@ class ServiceStoreTests(TmpDirTest):
 
     def test_pin_unpin_persist_and_log(self) -> None:
         store = self.make_store()
-        self.assertIn("pinned to top", store.pin("acpid"))
-        self.assertIn("already pinned", store.pin("acpid"))
+        self.assertTrue(store.pin("acpid"))
+        self.assertFalse(store.pin("acpid"))
         self.assertEqual(store.pinned, ["acpid", "Cron", "ssh"])
-        self.assertIn("unpinned", store.unpin("ssh"))
-        self.assertIn("not pinned", store.unpin("ssh"))
+        self.assertTrue(store.unpin("ssh"))
+        self.assertFalse(store.unpin("ssh"))
         actions = [line.split('ACTION="')[1].split('"')[0] for line in self.log_lines()]
         self.assertEqual(actions, ["ADD_CONFIG", "REMOVE_CONFIG"])
 
@@ -482,7 +482,7 @@ class ServiceStoreTests(TmpDirTest):
         store = self.make_store()
         store.config_file.write_bytes(b"# \xe1\ncaf\xe9\ncron\n")  # Latin-1
         store.load_pinned()
-        self.assertEqual(store.unpin("caf\ufffd"), "'caf\ufffd' unpinned.")
+        self.assertTrue(store.unpin("caf\ufffd"))
         self.assertEqual(store.config_file.read_bytes(), b"# \xe1\ncron\n")
 
     def test_failed_save_leaves_the_pins_unchanged(self) -> None:

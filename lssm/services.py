@@ -344,25 +344,27 @@ class ServiceStore:
 
     # Changes edit the lines of the file as it is now: lssm-tui may have
     # changed it, and it may hold comments.  A failed write changes nothing.
-    def pin(self, name: str) -> str:
+    def pin(self, name: str) -> bool:
+        """Pin ``name``; False if it already was."""
         lines = fsutil.read_config_lines(self.config_file)
         if name in map(_pinned_name, lines):
             self.load_pinned()
-            return f"'{name}' is already pinned."
+            return False
         fsutil.write_lines(self.config_file, [*lines, name])
         self.load_pinned()
         self.audit.log("ADD_CONFIG", name, "SUCCESS", f"Pinned '{name}'")
-        return f"'{name}' pinned to top."
+        return True
 
-    def unpin(self, name: str) -> str:
+    def unpin(self, name: str) -> bool:
+        """Unpin ``name``; False if it was not pinned."""
         lines = fsutil.read_config_lines(self.config_file)
         if name not in map(_pinned_name, lines):
             self.load_pinned()
-            return f"'{name}' is not pinned."
+            return False
         fsutil.write_lines(self.config_file, [line for line in lines if _pinned_name(line) != name])
         self.load_pinned()
         self.audit.log("REMOVE_CONFIG", name, "SUCCESS", f"Unpinned '{name}'")
-        return f"'{name}' unpinned."
+        return True
 
     # -- filtering --------------------------------------------------------
     def _matches(self, name: str, query: str) -> bool:
