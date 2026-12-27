@@ -144,6 +144,16 @@ class ServiceParsingTests(unittest.TestCase):
         with mock.patch.object(services, "_run", return_value=completed(out)):
             self.assertEqual(services.list_unit_files(), ["cron", "ssh"])
 
+    def test_a_name_that_would_become_another_unit_keeps_its_suffix(self) -> None:
+        # "systemctl stop foo.socket" would stop the socket, not foo.socket.service.
+        out = "cron.service enabled\nfoo.socket.service enabled\na.service.service enabled\n"
+        with mock.patch.object(services, "_run", return_value=completed(out)):
+            self.assertEqual(services.list_unit_files(), ["cron", "foo.socket.service", "a.service.service"])
+        info = self.query("Id=foo.socket.service\nActiveState=active\n", ["foo.socket.service"])
+        self.assertEqual(info["foo.socket.service"].active, "active")
+        self.assertEqual([services.unit_suffix(n) for n in ("cron", "org.x.Y", "foo.socket.service", "a.timer")],
+                         [".service", ".service", "", ""])
+
     def query(self, show: str, names: list[str], previous=None) -> dict[str, ServiceInfo]:
         with mock.patch.object(services, "_run", return_value=completed(show)), \
                 mock.patch.object(services.time, "sleep") as self.sleep:

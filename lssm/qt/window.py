@@ -10,7 +10,7 @@ from ..config import Options
 from ..prefs import THEMES, PrefsStore
 from ..refresh import ServiceRefresher
 from ..scripts import Script, ScriptStore
-from ..services import ServiceStore
+from ..services import ServiceStore, unit_suffix
 from ..toolkits import TOOLKIT_QT, TOOLKITS, is_available, label, request_restart
 from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, SHORTCUTS, STATUS_COLORS,
                         UNIT_COLORS, accel_label, active_color, audit_note, metric_texts,
@@ -166,7 +166,7 @@ class ServiceModel(QtCore.QAbstractTableModel):
         if role == R_ALIGN and col in self.NUMERIC:
             return ALIGN_RIGHT
         if role == R_TOOLTIP and col in (self.C_NAME, self.C_DESC):
-            return f"{name}.service\n{info.description}"
+            return f"{name}{unit_suffix(name)}\n{info.description}"
         return None
 
 
@@ -827,7 +827,7 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
             info = self.services.get(name)
             dim = dim_color(self, 0.6)
             pin = "  ·  pinned" if self.services.is_pinned(name) else ""
-            self.d_name.setText(f"<b>{esc(name)}</b><span style='color:{dim}'>.service{pin}</span>")
+            self.d_name.setText(f"<b>{esc(name)}</b><span style='color:{dim}'>{unit_suffix(name)}{pin}</span>")
             self.d_desc.setText(info.description)
             a_col = active_color(info.active) or "gray"
             u_col = UNIT_COLORS.get(info.unit, "gray")

@@ -16,7 +16,7 @@ from ..config import Options  # noqa: E402
 from ..prefs import PrefsStore  # noqa: E402
 from ..refresh import ServiceRefresher  # noqa: E402
 from ..scripts import Script, ScriptStore  # noqa: E402
-from ..services import ServiceStore  # noqa: E402
+from ..services import ServiceStore, unit_suffix  # noqa: E402
 from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, UNIT_COLORS,  # noqa: E402
                         active_color, audit_note, metric_texts, scripts_count_text, scripts_empty_text,
                         services_count_text, services_empty_text)
@@ -821,7 +821,7 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
             info = self.services.get(name)
             esc = GLib.markup_escape_text
             pin = "  ·  pinned" if self.services.is_pinned(name) else ""
-            _set_label_markup(self.d_name, f"<b>{esc(name)}</b><span alpha='60%'>.service{pin}</span>")
+            _set_label_markup(self.d_name, f"<b>{esc(name)}</b><span alpha='60%'>{unit_suffix(name)}{pin}</span>")
             self.d_desc.set_text(info.description)
             a_col = active_color(info.active) or "gray"
             u_col = UNIT_COLORS.get(info.unit, "gray")

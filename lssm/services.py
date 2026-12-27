@@ -86,8 +86,18 @@ def _first_line(proc: subprocess.CompletedProcess) -> str:
     return err.splitlines()[0] if err else f"exit code {proc.returncode}"
 
 
+_UNIT_TYPE = re.compile(r"\.(service|socket|target|device|mount|automount|swap|timer|path|slice|scope)$")
+
+
 def strip_service_suffix(name: str) -> str:
-    return name[:-len(".service")] if name.endswith(".service") else name
+    """``cron.service`` -> ``cron``; ``foo.socket.service`` stays: ``foo.socket`` is another unit."""
+    short = name.removesuffix(".service")
+    return name if _UNIT_TYPE.search(short) else short
+
+
+def unit_suffix(name: str) -> str:
+    """What :func:`strip_service_suffix` removed; empty if ``name`` includes the unit type."""
+    return "" if _UNIT_TYPE.search(name) else ".service"
 
 
 # ---------------------------------------------------------------------------

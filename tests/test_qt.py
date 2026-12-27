@@ -186,6 +186,14 @@ class MainWindowTests(QtTest):
         self.assertEqual(window.d_desc.text(), "Sound & <b>Video</b>")
         self.assertEqual(window.d_desc.textFormat(), Qt.TextFormat.PlainText)
 
+    def test_unit_type_is_not_shown_twice(self) -> None:
+        window = self.open_window()
+        self.assertIn(".service", window.d_name.text())
+        window.services.pinned = ["a.timer"]
+        window._populate_services()
+        window._select_service("a.timer")
+        self.assertNotIn(".service", window.d_name.text())
+
     def test_status_is_shown_as_it_is(self) -> None:
         window = self.open_window()
         window.set_status("Script 'a <b>x</b>' finished")
