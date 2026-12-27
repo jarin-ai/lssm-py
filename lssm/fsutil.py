@@ -150,6 +150,6 @@ def write_text(path: Path, text: str) -> None:
 
 def append_text(path: Path, text: str) -> None:
     ensure_dir(path.parent)
-    with path.open("a", encoding="utf-8") as fh:
+    with path.open("a", encoding="utf-8", errors="surrogateescape") as fh:
         fh.write(text)
     chown_to_user(path)

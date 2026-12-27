@@ -127,6 +127,10 @@ def invalid_path_reason(path: str) -> str | None:
     """Why ``path`` cannot be stored in ``scripts.conf``, or None if it can."""
     if _breaks_line(path):  # each entry is one line of scripts.conf
         return "The path must not contain line breaks."
+    try:
+        path.encode()
+    except UnicodeEncodeError:  # e.g. a Latin-2 file name: it would be read back wrong
+        return "The path must be valid UTF-8."
     return None
 
 

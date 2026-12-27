@@ -89,6 +89,10 @@ class AuditTests(TmpDirTest):
         self.assertIn(str(self.log_file), tooltip)
         self.assertEqual(audit_note(AuditLog(self.log_file, enabled=False))[0], "audit log off")
 
+    def test_text_that_is_not_utf8_is_logged(self) -> None:
+        self.audit.log("CLEAR", "CONFIG_AND_LOGS", "FAILURE", "/z\udce1loha")
+        self.assertIn(b"/z\xe1loha", self.log_file.read_bytes())
+
     def test_fields_are_escaped(self) -> None:
         self.audit.log("start", "cron", "FAILURE", 'Unit "cron" failed\nsee C:\\log')
         lines = self.log_lines()
@@ -512,6 +516,7 @@ class ScriptTests(TmpDirTest):
         self.assertIsNone(invalid_path_reason("/opt/a\tb.sh"))
         self.assertIsNotNone(invalid_path_reason("/opt/a\nb.sh"))
         self.assertIsNotNone(invalid_path_reason("/opt/a\u2029b.sh"))
+        self.assertIsNotNone(invalid_path_reason("/opt/z\udce1loha.sh"))  # a Latin-2 file name
         self.assertIsNotNone(invalid_entry_reason("ok", "/a\n/b"))
         self.assertIsNone(invalid_entry_reason("ok", "/a/b"))
 
@@ -952,6 +957,8 @@ class MessageTests(TmpDirTest):
         missing = str(self.tmp / "<missing>.sh")
         self.assertEqual(hints("x", missing),
                          (True, [f"⚠ File does not exist: <tt>{esc(missing)}</tt>"]))
+        self.assertEqual(hints("x", "/z\udce1loha.sh"),  # GTK cannot show such a path
+                         (False, ["⚠ The path must be valid UTF-8."]))
 
 
 class TerminalTextTests(unittest.TestCase):

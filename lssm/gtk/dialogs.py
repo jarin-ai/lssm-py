@@ -30,7 +30,7 @@ except (ValueError, ImportError):
 
 from ..runlogic import ScriptRunLogic  # noqa: E402
 from ..scripts import (ElevationError, Script, ScriptStore, invalid_entry_reason,  # noqa: E402
-                       normalize_path)
+                       invalid_path_reason, normalize_path)
 from ..uicommon import (FOLLOW_SECONDS, STATUS_COLORS, classify_log_line,  # noqa: E402
                         exit_code_from_returncode, script_edit_hints)
 
@@ -397,7 +397,11 @@ class ScriptEditDialog:
         file = chooser.get_file() if response == Gtk.ResponseType.ACCEPT else None
         filename = file.get_path() if file is not None else None
         chooser.destroy()
-        if filename:
+        reason = invalid_path_reason(filename) if filename else None
+        if reason:  # GTK cannot even show a path that is not UTF-8
+            self.hint.set_text(f"⚠ {reason}")
+            self.hint.set_visible(True)
+        elif filename:
             self.path_entry.set_text(filename)
             if not self.name_entry.get_text().strip():
                 self.name_entry.set_text(Path(filename).stem)

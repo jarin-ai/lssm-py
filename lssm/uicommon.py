@@ -7,7 +7,7 @@ import re
 from typing import Callable
 
 from .audit import AuditLog
-from .scripts import Script, ScriptStore, invalid_entry_reason
+from .scripts import Script, ScriptStore, invalid_entry_reason, invalid_path_reason
 from .services import TRANSITIONAL_STATES, ActionResult, ServiceInfo, past_tense
 from .toolkits import INSTALL_HINTS, label
 
@@ -242,7 +242,7 @@ def script_edit_hints(store: ScriptStore, original: Script | None, name: str, pa
     existing = store.find(name) if name else None
     if existing and (original is None or existing.name != original.name):
         notes.append(f"A script named “{esc(name)}” exists — its path will be replaced.")
-    if path:
+    if path and invalid_path_reason(path) is None:
         if not os.path.isfile(path):
             notes.append(f"⚠ File does not exist: <tt>{esc(path)}</tt>")
         elif path != typed_path:
