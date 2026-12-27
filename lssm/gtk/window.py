@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Callable
 
 import gi
@@ -11,15 +12,13 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
 from .. import APP_NAME  # noqa: E402
-from .. import fsutil  # noqa: E402
 from ..config import Options  # noqa: E402
 from ..prefs import PrefsStore  # noqa: E402
-from ..refresh import ServiceRefresher  # noqa: E402
-from ..scripts import Script, ScriptStore  # noqa: E402
-from ..services import ServiceStore, unit_suffix  # noqa: E402
+from ..scripts import Script  # noqa: E402
+from ..services import unit_suffix  # noqa: E402
 from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, UNIT_COLORS,  # noqa: E402
-                        active_color, audit_note, metric_texts, scripts_count_text, scripts_empty_text,
-                        services_count_text, services_empty_text)
+                        active_color, audit_note, metric_texts, scripts_empty_text,
+                        services_empty_text)
 from ..windowlogic import MainWindowLogic  # noqa: E402
 from . import dialogs  # noqa: E402
 from .listview import CellUpdate, ListRow, ListView, text_cell  # noqa: E402
@@ -114,27 +113,10 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
     def __init__(self, app: Gtk.Application, options: Options, settings: PrefsStore,
                  notice: str | None = None) -> None:
         super().__init__(application=app, title=APP_NAME)
-        self.options = options
-        self.settings = settings
-        self.paths = options.paths
-        from ..audit import AuditLog
-        self.audit = AuditLog(self.paths.log_file, enabled=not options.no_log)
-        self.services = ServiceStore(self.paths.config_file, self.audit)
-        self.scripts = ScriptStore(self.paths.scripts_config_file, self.audit, self.paths.real_home)
-
-        self.query = ""
-        self.busy: dict[str, str] = {}       # services with a running action -> that action
-        self._run_dialogs: dict[str, dialogs.ScriptRunDialog] = {}
-        self._initialized = False
+        self._init_logic(options, settings)
         self._destroyed = False
-        self._refresher = ServiceRefresher(
-            self.services, dialogs.run_in_thread,
-            on_busy=lambda running: self.refresh_btn.set_sensitive(not running),
-            on_done=self._on_services_refreshed, is_closed=self._is_closed)
         self._auto_refresh_id = 0
-        self._visible_services: tuple[list[str], list[str]] = ([], [])
         self._close_confirmed = False
-        self._confirming_close = False
 
         prefs = settings.prefs
         # GTK 4 keeps the default size at the last non-maximized size.
@@ -155,13 +137,7 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         self.connect("close-request", self._on_close_request)
         dialogs.connect_window_closed(self, self._on_closed)
 
-        self.scripts.load()
-        self._populate_scripts()
-        self._update_actions()
-        self.set_status("Loading services…", "info", busy=True)
-        self.refresh_services(reload_units=True, then=lambda: self.set_status(
-            notice or "Ready.", "warning" if notice else "info"))
-        self._initialized = True
+        self._start(notice)
         # GTK 4 would otherwise focus the first focusable widget: a selectable label.
         self.set_focus(self.svc_view.widget)
 
@@ -568,13 +544,11 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         self.audit_label.set_tooltip_text(tooltip)
         self.audit_label.set_visible(bool(note))
 
-    def _update_counts(self) -> None:
-        if self.current_view == "services":
-            pinned, system = self._visible_services
-            text = services_count_text(len(pinned) + len(system), len(pinned), self.query)
-        else:
-            text = scripts_count_text(self.scr_view.store.get_n_items(), len(self.scripts.scripts), self.query)
+    def _show_counts(self, text: str) -> None:
         self.counts_label.set_text(text)
+
+    def _show_refreshing(self, running: bool) -> None:
+        self.refresh_btn.set_sensitive(not running)
 
     # ------------------------------------------------------------------
     # Services: data
@@ -772,16 +746,12 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         if save:
             self.save_setting(show_resources=visible)
 
-    def _set_auto_refresh(self, enabled: bool, save: bool = True) -> None:
+    def _run_auto_refresh(self, enabled: bool) -> None:
         if self._auto_refresh_id:
             GLib.source_remove(self._auto_refresh_id)
             self._auto_refresh_id = 0
         if enabled:
             self._auto_refresh_id = GLib.timeout_add_seconds(AUTO_REFRESH_SECONDS, self._auto_refresh_tick)
-        if save:
-            self.set_status(f"Auto-refresh every {AUTO_REFRESH_SECONDS} s enabled." if enabled
-                            else "Auto-refresh disabled.")
-            self.save_setting(auto_refresh=enabled)
 
     # ------------------------------------------------------------------
     # Persistent settings
@@ -800,13 +770,7 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
                           window_width=width if width > 0 else prefs.window_width,
                           window_height=height if height > 0 else prefs.window_height)
 
-    def on_open_config_dir(self) -> None:
-        folder = self.paths.config_file.parent
-        try:
-            fsutil.ensure_dir(folder)
-        except OSError as exc:
-            self.set_status(f"Error: cannot open {folder}: {exc}", "error")
-            return
+    def _open_folder(self, folder: Path) -> None:
         if not hasattr(Gtk, "FileLauncher"):  # GTK < 4.10
             Gtk.show_uri(self, folder.as_uri(), Gdk.CURRENT_TIME)
             return
@@ -816,7 +780,7 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
                 launcher.launch_finish(result)
             except GLib.Error as exc:
                 if not exc.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED):
-                    self.set_status(f"Error: cannot open {folder}: {exc.message}", "error")
+                    self._show_open_error(folder, exc.message)
 
         Gtk.FileLauncher.new(Gio.File.new_for_path(str(folder))).launch(self, None, launched)
 

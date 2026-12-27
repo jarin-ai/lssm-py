@@ -7,12 +7,19 @@ members listed in the class docstring.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Callable
 
-from .scripts import Script
-from .services import ServiceInfo, journal, status
-from .uicommon import (CONFIRMED_SERVICE_ACTIONS, script_result_status, service_action_cancelled,
-                       service_action_question, service_action_result, service_action_running)
+from . import fsutil
+from .audit import AuditLog
+from .config import Options
+from .prefs import PrefsStore
+from .refresh import ServiceRefresher
+from .scripts import Script, ScriptStore
+from .services import ServiceInfo, ServiceStore, journal, status
+from .uicommon import (AUTO_REFRESH_SECONDS, CONFIRMED_SERVICE_ACTIONS, script_result_status,
+                       scripts_count_text, service_action_cancelled, service_action_question,
+                       service_action_result, service_action_running, services_count_text)
 
 # Actions that need a selected service that has no action running.
 SERVICE_CONTROL_ACTIONS = ("svc-toggle-active", "svc-restart", "svc-toggle-enabled")
@@ -37,17 +44,18 @@ def service_buttons(info: ServiceInfo, pinned: bool) -> dict[str, tuple[str, str
 class MainWindowLogic:
     """Shared ``MainWindow`` behaviour.
 
-    The window sets ``services``, ``scripts``, ``settings``, ``options``,
-    ``paths``, ``audit``, ``query``, ``busy``, ``_run_dialogs``,
-    ``_refresher``, ``_initialized`` and ``_confirming_close``, and the class
-    attributes ``TextViewer`` (its ``TextViewerDialog``), ``ScriptRunner``
+    The window calls ``_init_logic()`` first and ``_start()`` once its widgets
+    exist.  It sets the class attributes ``TextViewer`` (its ``TextViewerDialog``), ``ScriptRunner``
     (its ``ScriptRunDialog``), ``markup_escape`` (escapes text for its
     markup) and ``_run_in_thread`` (its ``run_in_thread``).  It provides ``current_view``,
     ``selected_service()``, ``selected_script_name()``, ``set_status()``,
-    ``_populate_services()``, ``_populate_scripts()``, ``_select_service()``,
+    ``_populate_services()`` (which sets ``_visible_services``),
+    ``_populate_scripts()``, ``_select_service()``,
     ``_focus_current_list()``, ``_edit_script()``, and the hooks
     ``_confirm()``, ``_is_closed()``, ``_refresh_service_rows()``,
-    ``_defer()``, ``_set_action_enabled()`` and ``_show_service_buttons()``.
+    ``_defer()``, ``_set_action_enabled()``, ``_show_service_buttons()``,
+    ``_show_refreshing()``, ``_run_auto_refresh()``, ``_show_counts()`` and
+    ``_open_folder()``.
 
     ``_confirm(title, body, accept_label, on_accept, on_cancel=None)`` asks
     a yes/no question and calls one of the callbacks once it is answered.
@@ -58,11 +66,57 @@ class MainWindowLogic:
     markup_escape: Callable[[str], str]
     _run_in_thread: Callable
 
+    def _init_logic(self, options: Options, settings: PrefsStore) -> None:
+        self.options = options
+        self.settings = settings
+        self.paths = options.paths
+        self.audit = AuditLog(self.paths.log_file, enabled=not options.no_log)
+        self.services = ServiceStore(self.paths.config_file, self.audit)
+        self.scripts = ScriptStore(self.paths.scripts_config_file, self.audit, self.paths.real_home)
+        self.query = ""
+        self.busy: dict[str, str] = {}  # services with a running action -> that action
+        self._run_dialogs: dict = {}  # script name -> its ScriptRunner
+        self._visible_services: tuple[list[str], list[str]] = ([], [])  # (pinned, system)
+        self._initialized = False
+        self._confirming_close = False
+        self._refresher = ServiceRefresher(
+            self.services, self._run_in_thread, on_busy=self._show_refreshing,
+            on_done=self._on_services_refreshed, is_closed=self._is_closed)
+
+    def _start(self, notice: str | None) -> None:
+        """Load the lists; ``notice`` is shown once the services are there."""
+        self.scripts.load()
+        self._populate_scripts()
+        self._update_actions()
+        self.set_status("Loading services…", "info", busy=True)
+        self.refresh_services(reload_units=True, then=lambda: self.set_status(
+            notice or "Ready.", "warning" if notice else "info"))
+        self._initialized = True
+
     # -- settings ---------------------------------------------------------
     def save_setting(self, **changes) -> None:
         error = self.settings.update(**changes)
         if error:
             self.set_status(f"Error: {error}", "error")
+
+    def _set_auto_refresh(self, enabled: bool, save: bool = True) -> None:
+        self._run_auto_refresh(enabled)
+        if save:
+            self.set_status(f"Auto-refresh every {AUTO_REFRESH_SECONDS} s enabled." if enabled
+                            else "Auto-refresh disabled.")
+            self.save_setting(auto_refresh=enabled)
+
+    def on_open_config_dir(self) -> None:
+        folder = self.paths.config_file.parent
+        try:
+            fsutil.ensure_dir(folder)
+        except OSError as exc:
+            self._show_open_error(folder, str(exc))
+            return
+        self._open_folder(folder)
+
+    def _show_open_error(self, folder: Path, reason: str) -> None:
+        self.set_status(f"Error: cannot open {folder}: {reason}", "error")
 
     # -- views ------------------------------------------------------------
     def _apply_query(self, query: str) -> None:
@@ -71,6 +125,14 @@ class MainWindowLogic:
         self.query = query
         self._populate_services()
         self._populate_scripts()
+
+    def _update_counts(self) -> None:
+        if self.current_view == "services":
+            pinned, system = self._visible_services
+            text = services_count_text(len(pinned) + len(system), len(pinned), self.query)
+        else:
+            text = scripts_count_text(len(self.scripts.filtered(self.query)), len(self.scripts.scripts), self.query)
+        self._show_counts(text)
 
     def on_refresh(self) -> None:
         if self.current_view == "scripts":

@@ -2,20 +2,18 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Callable
 
-from .. import APP_NAME, __version__, fsutil
-from ..audit import AuditLog
+from .. import APP_NAME, __version__
 from ..config import Options
 from ..prefs import THEMES, PrefsStore
-from ..refresh import ServiceRefresher
-from ..scripts import Script, ScriptStore
-from ..services import ServiceStore, unit_suffix
+from ..scripts import Script
+from ..services import unit_suffix
 from ..toolkits import TOOLKIT_QT, TOOLKITS, is_available, label, request_restart
 from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, SHORTCUTS, STATUS_COLORS,
                         UNIT_COLORS, accel_label, active_color, audit_note, metric_texts,
-                        scripts_count_text, scripts_empty_text, services_count_text, services_empty_text,
-                        toolkit_change_message)
+                        scripts_empty_text, services_empty_text, toolkit_change_message)
 from ..windowlogic import MainWindowLogic
 from . import dialogs
 from .compat import API, QT_VERSION, QtCore, QtGui, QtWidgets, Qt, enum_value
@@ -264,27 +262,11 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
                  notice: str | None = None) -> None:
         super().__init__()
         self.setWindowTitle(APP_NAME)
-        self.options = options
-        self.settings = settings
+        self._init_logic(options, settings)
         self.theme = theme
-        self.paths = options.paths
-        self.audit = AuditLog(self.paths.log_file, enabled=not options.no_log)
-        self.services = ServiceStore(self.paths.config_file, self.audit)
-        self.scripts = ScriptStore(self.paths.scripts_config_file, self.audit, self.paths.real_home)
-
-        self.query = ""
-        self.busy: dict[str, str] = {}       # services with a running action -> that action
-        self._run_dialogs: dict[str, dialogs.ScriptRunDialog] = {}
-        self._initialized = False
         self._closing = False
-        self._confirming_close = False
         self._restarting = False  # set by restart_app while its close() runs
-        self._refresher = ServiceRefresher(
-            self.services, dialogs.run_in_thread,
-            on_busy=lambda running: self.refresh_btn.setEnabled(not running),
-            on_done=self._on_services_refreshed, is_closed=self._is_closed)
         self._shortcuts_dlg: QtWidgets.QDialog | None = None
-        self._visible_services: tuple[list[str], list[str]] = ([], [])
         self._dim_labels: list[tuple[QtWidgets.QLabel, float]] = []
         self._status_icons: dict[str, QtGui.QIcon] = {}
 
@@ -301,13 +283,7 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         if prefs.auto_refresh:
             self._set_auto_refresh(True, save=False)
 
-        self.scripts.load()
-        self._populate_scripts()
-        self._update_actions()
-        self.set_status("Loading services…", "info", busy=True)
-        self.refresh_services(reload_units=True, then=lambda: self.set_status(
-            notice or "Ready.", "warning" if notice else "info"))
-        self._initialized = True
+        self._start(notice)
 
     # ------------------------------------------------------------------
     # Actions
@@ -749,13 +725,11 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         self.audit_label.setToolTip(tooltip)
         self.audit_label.setVisible(bool(note))
 
-    def _update_counts(self) -> None:
-        if self.current_view == "services":
-            pinned, system = self._visible_services
-            text = services_count_text(len(pinned) + len(system), len(pinned), self.query)
-        else:
-            text = scripts_count_text(len(self.scr_model.rows), len(self.scripts.scripts), self.query)
+    def _show_counts(self, text: str) -> None:
         self.counts_label.setText(text)
+
+    def _show_refreshing(self, running: bool) -> None:
+        self.refresh_btn.setEnabled(not running)
 
     # ------------------------------------------------------------------
     # Services: data
@@ -954,15 +928,11 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         if save:
             self.save_setting(show_resources=visible)
 
-    def _set_auto_refresh(self, enabled: bool, save: bool = True) -> None:
+    def _run_auto_refresh(self, enabled: bool) -> None:
         if enabled:
             self.auto_timer.start()
         else:
             self.auto_timer.stop()
-        if save:
-            self.set_status(f"Auto-refresh every {AUTO_REFRESH_SECONDS} s enabled." if enabled
-                            else "Auto-refresh disabled.")
-            self.save_setting(auto_refresh=enabled)
 
     def _on_theme_selected(self, theme: str) -> None:
         if theme == self.settings.prefs.theme:
@@ -977,15 +947,9 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         self.save_setting(toolkit=toolkit)
         self.set_status(*toolkit_change_message(toolkit, TOOLKIT_QT, is_available(toolkit)))
 
-    def on_open_config_dir(self) -> None:
-        folder = self.paths.config_file.parent
-        try:
-            fsutil.ensure_dir(folder)
-        except OSError as exc:
-            self.set_status(f"Error: cannot open {folder}: {exc}", "error")
-            return
+    def _open_folder(self, folder: Path) -> None:
         if not QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(str(folder))):
-            self.set_status(f"Error: cannot open {folder}", "error")
+            self._show_open_error(folder, "the desktop did not open it")
 
     def show_shortcuts(self) -> None:
         if self._shortcuts_dlg is not None:  # one window: pressing F1 again raises it

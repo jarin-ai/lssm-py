@@ -1216,19 +1216,11 @@ class FakeWindow(MainWindowLogic):
     ScriptRunner = FakeRunner
 
     def __init__(self, tmp: Path, audit: AuditLog) -> None:
-        self.options = parse_args(["--config", str(tmp / "services.conf"), "--log", str(audit.log_file)])
-        self.paths = self.options.paths
-        self.audit = audit
-        self.services = ServiceStore(self.paths.config_file, audit)
+        options = parse_args(["--config", str(tmp / "services.conf"), "--log", str(audit.log_file)])
+        self._init_logic(options, prefs.PrefsStore(tmp / "prefs.conf"))
         self.services.system = ["cron", "ssh"]
         self.services.info = {"cron": services.ServiceInfo("cron", active="active", unit="enabled")}
-        self.scripts = ScriptStore(tmp / "scripts.conf", audit, tmp)
-        self.settings = prefs.PrefsStore(tmp / "prefs.conf")
-        self.query = ""
-        self.busy: dict[str, str] = {}
-        self._run_dialogs: dict = {}
         self._initialized = True
-        self._confirming_close = False
         self.closed = False
         self.answer: bool | None = True  # how _confirm answers; None: leave the question open
         self.questions: list[tuple[str, str, str]] = []
@@ -1262,8 +1254,17 @@ class FakeWindow(MainWindowLogic):
     def _select_service(self, name):
         self.calls.append(("select", name))
 
-    def _update_counts(self):
-        self.calls.append("counts")
+    def _show_counts(self, text):
+        self.calls.append(text)
+
+    def _show_refreshing(self, running):
+        self.calls.append(("refreshing", running))
+
+    def _run_auto_refresh(self, enabled):
+        self.calls.append(("auto refresh", enabled))
+
+    def _open_folder(self, folder):
+        self.calls.append(("open", folder))
 
     def _focus_current_list(self):
         self.calls.append("focus")
@@ -1538,6 +1539,45 @@ class WindowLogicTests(TmpDirTest):
         win._auto_refresh_tick()
         win._refresher.request.assert_called_once()
 
+    def test_auto_refresh_setting(self) -> None:
+        win = self.win
+        win._set_auto_refresh(True)
+        self.assertEqual(win.calls, [("auto refresh", True)])
+        self.assertEqual(win.statuses[-1], ("Auto-refresh every 5 s enabled.", "info"))
+        self.assertTrue(prefs.load_prefs(win.settings.path).auto_refresh)
+        win._set_auto_refresh(False, save=False)  # as at the start
+        self.assertEqual(len(win.statuses), 1)
+        self.assertTrue(win.settings.prefs.auto_refresh)
+
+    def test_open_config_folder(self) -> None:
+        win = self.win
+        win.on_open_config_dir()
+        self.assertEqual(win.calls, [("open", self.tmp)])
+        with mock.patch.object(fsutil, "ensure_dir", side_effect=PermissionError("denied")):
+            win.on_open_config_dir()
+        self.assertEqual(win.statuses, [(f"Error: cannot open {self.tmp}: denied", "error")])
+        self.assertEqual(len(win.calls), 1)
+
+    def test_counts(self) -> None:
+        win = self.win
+        win._visible_services = (["ssh"], ["cron"])
+        win.scripts.scripts = [Script("a", "/a.sh"), Script("b", "/b.sh")]
+        win._update_counts()
+        win.query, win.current_view = "b.sh", "scripts"
+        win._update_counts()
+        self.assertEqual(win.calls, ["2 services · 1 pinned", "1 of 2 scripts · filter “b.sh”"])
+
+    def test_loading_at_the_start(self) -> None:
+        win = self.win
+        win._initialized = False
+        win._start("Qt is missing")
+        self.assertTrue(win._initialized)
+        self.assertEqual(win.statuses, [("Loading services…", "info")])
+        reload_units, then = win._refresher.request.call_args.args
+        self.assertTrue(reload_units)
+        then()
+        self.assertEqual(win.statuses[-1], ("Qt is missing", "warning"))
+
     def test_pin_save_error(self) -> None:
         with mock.patch.object(fsutil, "write_text", side_effect=PermissionError("denied")):
             self.win.on_svc_pin_toggle()
@@ -1564,7 +1604,7 @@ class WindowLogicTests(TmpDirTest):
         win._on_view_switched()
         win._refresher.request.assert_called_once()
         self.assertEqual(win.statuses[-1], ("Refreshing systemd cache…", "info"))
-        self.assertEqual(win.calls[0], "counts")
+        self.assertEqual(win.calls[0], "0 services · 0 pinned")
         self.assertEqual(win.calls[1], ("defer", win._focus_current_list))
         win.on_refresh()
         self.assertTrue(win._refresher.request.call_args.args[0])  # finds new services too
