@@ -140,7 +140,7 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         from ..audit import AuditLog
         self.audit = AuditLog(self.paths.log_file, enabled=not options.no_log)
         self.services = ServiceStore(self.paths.config_file, self.audit)
-        self.scripts = ScriptStore(self.paths.scripts_config_file, self.audit)
+        self.scripts = ScriptStore(self.paths.scripts_config_file, self.audit, self.paths.real_home)
 
         self.query = ""
         self.busy: dict[str, str] = {}       # services with a running action -> that action

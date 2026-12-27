@@ -456,8 +456,18 @@ class ScriptTests(TmpDirTest):
         with mock.patch("os.getcwd", return_value="/somewhere/else"):
             self.assertEqual(normalize_path("bin/y.sh", Path("/home/u")), "/home/u/bin/y.sh")
 
+    def test_home_in_a_hand_written_path(self) -> None:
+        store = ScriptStore(self.tmp / "scripts.conf", self.audit, self.tmp)
+        store.config_file.write_text("a=~/a.sh\nb=/x/~/b.sh\n")
+        (self.tmp / "a.sh").write_text("")
+        store.load()
+        self.assertEqual([s.path for s in store.scripts], [str(self.tmp / "a.sh"), "/x/~/b.sh"])
+        self.assertTrue(store.scripts[0].exists)
+        store.remove("b")
+        self.assertEqual(store.config_file.read_text(), "a=~/a.sh\n")  # the line stays as written
+
     def test_add_update_rename_remove(self) -> None:
-        store = ScriptStore(self.tmp / "scripts.conf", self.audit)
+        store = ScriptStore(self.tmp / "scripts.conf", self.audit, self.tmp)
         store.load()
         self.assertIn("Added", store.add_or_update("a", "/a.sh"))
         self.assertIn("Added", store.add_or_update("b", "/b.sh"))
@@ -472,7 +482,7 @@ class ScriptTests(TmpDirTest):
         self.assertEqual(store.filtered(""), [])
 
     def test_changes_keep_the_other_lines(self) -> None:
-        store = ScriptStore(self.tmp / "scripts.conf", self.audit)
+        store = ScriptStore(self.tmp / "scripts.conf", self.audit, self.tmp)
         store.config_file.write_bytes(b"# mine\na:/a.sh\nnot an entry\nb = /r\xe9.sh\na=/hidden.sh\n")
         store.add_or_update("c", "/c.sh")
         store.add_or_update("x", "/x.sh", old_name="a")  # the repeated "a" goes too
@@ -483,7 +493,7 @@ class ScriptTests(TmpDirTest):
         self.assertEqual([s.name for s in store.scripts], ["b", "c"])
 
     def test_scripts_saved_by_another_program_are_kept(self) -> None:
-        store = ScriptStore(self.tmp / "scripts.conf", self.audit)
+        store = ScriptStore(self.tmp / "scripts.conf", self.audit, self.tmp)
         store.load()
         store.config_file.write_text("a=/a.sh\nb=/b.sh\n")  # lssm-tui changed it meanwhile
         store.add_or_update("c", "/c.sh")
@@ -494,7 +504,7 @@ class ScriptTests(TmpDirTest):
 
     @unittest.skipIf(os.geteuid() == 0, "root can read every file")
     def test_unreadable_config_is_not_overwritten(self) -> None:
-        store = ScriptStore(self.tmp / "scripts.conf", self.audit)
+        store = ScriptStore(self.tmp / "scripts.conf", self.audit, self.tmp)
         store.config_file.write_text("a=/a.sh\n")
         store.config_file.chmod(0)
         store.load()  # shown as empty ...
@@ -506,7 +516,7 @@ class ScriptTests(TmpDirTest):
         self.assertEqual(store.config_file.read_text(), "a=/a.sh\n")
 
     def test_failed_save_leaves_the_scripts_unchanged(self) -> None:
-        store = ScriptStore(self.tmp / "scripts.conf", self.audit)
+        store = ScriptStore(self.tmp / "scripts.conf", self.audit, self.tmp)
         store.add_or_update("a", "/a.sh")
         with mock.patch.object(fsutil, "write_text", side_effect=PermissionError("denied")):
             for change in (lambda: store.add_or_update("b", "/b.sh"),
@@ -536,13 +546,13 @@ class ScriptTests(TmpDirTest):
         self.assertIsNone(invalid_entry_reason("ok", "/a/b"))
 
     def test_filter_by_name_or_path(self) -> None:
-        store = ScriptStore(self.tmp / "scripts.conf", self.audit)
+        store = ScriptStore(self.tmp / "scripts.conf", self.audit, self.tmp)
         store.scripts = parse_scripts("backup=/opt/Tools/b.sh\nclean=/home/x/c.sh\n")
         self.assertEqual([s.name for s in store.filtered("tools")], ["backup"])
         self.assertEqual([s.name for s in store.filtered("CLE")], ["clean"])
 
     def test_log_run(self) -> None:
-        store = ScriptStore(self.tmp / "scripts.conf", self.audit)
+        store = ScriptStore(self.tmp / "scripts.conf", self.audit, self.tmp)
         store.log_run("a", 0)
         store.log_run("a", 2)
         store.log_run("a", None, "file not found")
@@ -552,7 +562,7 @@ class ScriptTests(TmpDirTest):
         self.assertIn('DETAILS="file not found"', lines[2])
 
     def test_log_run_as_admin(self) -> None:
-        store = ScriptStore(self.tmp / "scripts.conf", self.audit)
+        store = ScriptStore(self.tmp / "scripts.conf", self.audit, self.tmp)
         store.log_run("a", 0, as_admin=True)
         store.log_run("a", None, "sudo is not installed", as_admin=True)
         lines = self.log_lines()
@@ -1000,7 +1010,7 @@ class MessageTests(TmpDirTest):
         self.assertIn("/s.conf", subtitle)
 
     def test_script_edit_hints(self) -> None:
-        store = ScriptStore(self.tmp / "scripts.conf", self.audit)
+        store = ScriptStore(self.tmp / "scripts.conf", self.audit, self.tmp)
         existing = self.tmp / "b.sh"
         existing.write_text("")
         store.scripts = [Script("backup", str(existing))]
@@ -1108,7 +1118,7 @@ class FakeWindow(MainWindowLogic):
         self.services = ServiceStore(self.paths.config_file, audit)
         self.services.system = ["cron", "ssh"]
         self.services.info = {"cron": services.ServiceInfo("cron", active="active", unit="enabled")}
-        self.scripts = ScriptStore(tmp / "scripts.conf", audit)
+        self.scripts = ScriptStore(tmp / "scripts.conf", audit, tmp)
         self.settings = prefs.PrefsStore(tmp / "prefs.conf")
         self.query = ""
         self.busy: dict[str, str] = {}

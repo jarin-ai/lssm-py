@@ -25,16 +25,19 @@ class Script:
         return os.path.isfile(self.path)
 
 
+def expand_home(path: str, home: Path) -> str:
+    """Replace a leading ``~`` by the real user's home (``$HOME`` is root's under ``sudo``)."""
+    return str(home) + path[1:] if path == "~" or path.startswith("~/") else path
+
+
 def normalize_path(path: str, home: Path) -> str:
     """Expand a leading ``~`` to the real user's home and resolve like ``realpath -m``.
 
     Relative paths are taken relative to ``home``, not to the working
     directory, which is arbitrary when the app is started from a menu.
     """
-    path = path.strip()
-    if path == "~" or path.startswith("~/"):
-        path = str(home) + path[1:]
-    elif path and not os.path.isabs(path):
+    path = expand_home(path.strip(), home)
+    if path and not os.path.isabs(path):
         path = os.path.join(str(home), path)
     try:
         return os.path.realpath(path)
@@ -140,13 +143,15 @@ def invalid_entry_reason(name: str, path: str) -> str | None:
 
 
 class ScriptStore:
-    def __init__(self, config_file: Path, audit: AuditLog) -> None:
+    def __init__(self, config_file: Path, audit: AuditLog, home: Path) -> None:
         self.config_file = config_file
         self.audit = audit
+        self.home = home
         self.scripts: list[Script] = []
 
     def load(self) -> None:
-        self.scripts = parse_scripts(fsutil.read_config(self.config_file))
+        self.scripts = [Script(s.name, expand_home(s.path, self.home))
+                        for s in parse_scripts(fsutil.read_config(self.config_file))]
 
     def find(self, name: str) -> Script | None:
         return next((s for s in self.scripts if s.name == name), None)

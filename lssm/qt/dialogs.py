@@ -387,6 +387,8 @@ def _key_sequences() -> dict[int, bytes]:
 _READ_CHUNK = 16384
 _READ_BUDGET = 65536
 _FLUSH_MS = 40
+# Characters at which Qt starts a new line although TerminalText does not.
+_QT_LINE_BREAKS = dict.fromkeys((0x2029, 0xfdd0, 0xfdd1), "\ufffd")
 
 
 class PtyTerminal(QtWidgets.QPlainTextEdit):
@@ -573,7 +575,7 @@ class PtyTerminal(QtWidgets.QPlainTextEdit):
 
     def _show(self, text: str) -> None:
         before = self._text.line
-        done = self._text.feed(text)
+        done = self._text.feed(text.translate(_QT_LINE_BREAKS))
         if not done and before == self._text.line:
             return
         bar = self.verticalScrollBar()

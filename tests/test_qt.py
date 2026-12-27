@@ -81,6 +81,11 @@ class ScriptRunTests(QtTest):
         self.wait(lambda: self.finished)
         self.assertIn("2000 lines", dialog.terminal.toPlainText())
 
+    def test_unicode_line_breaks_do_not_repeat_the_line(self) -> None:
+        dialog = self.run_script("printf 'a\\xe2\\x80\\xa9b'; sleep 0.2; printf 'c\\xef\\xb7\\x90'; sleep 0.2; echo d\n")
+        self.wait(lambda: self.finished)
+        self.assertEqual(dialog.terminal.toPlainText(), "a\ufffdbc\ufffdd\n")
+
     def test_stop_and_run_again(self) -> None:
         dialog = self.run_script("echo ready; sleep 60\n")
         self.wait(lambda: "ready" in dialog.terminal.toPlainText())
