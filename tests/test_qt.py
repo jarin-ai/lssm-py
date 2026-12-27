@@ -17,7 +17,7 @@ from lssm.uicommon import TERMINATED_NOTE
 
 try:
     from lssm.qt import dialogs
-    from lssm.qt.compat import QtWidgets
+    from lssm.qt.compat import Qt, QtWidgets
     from lssm.qt.window import MainWindow
 except ImportError:
     dialogs = None
@@ -163,6 +163,12 @@ class MainWindowTests(QtTest):
         spin = viewer.lines_spin
         self.assertEqual((spin.minimum(), spin.maximum()), JOURNAL_LINES_RANGE)
         self.assertEqual(spin.maximum(), 10000)  # reloaded every 2 s by Follow
+
+    def test_description_is_shown_as_it_is(self) -> None:
+        self.info.description = "Sound & <b>Video</b>"
+        window = self.open_window()
+        self.assertEqual(window.d_desc.text(), "Sound & <b>Video</b>")
+        self.assertEqual(window.d_desc.textFormat(), Qt.TextFormat.PlainText)
 
     def test_closing_logs_an_unfinished_action(self) -> None:
         window = self.open_window()

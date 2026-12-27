@@ -622,6 +622,7 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         # Details panel.
         self.d_name = QtWidgets.QLabel()
         self.d_desc = self._dim_label()
+        self.d_desc.setTextFormat(Qt.TextFormat.PlainText)
         self.d_badges = QtWidgets.QLabel()
         self.d_metrics = QtWidgets.QLabel()
         for lbl in (self.d_name, self.d_desc, self.d_badges, self.d_metrics):
@@ -824,7 +825,7 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
             dim = dim_color(self, 0.6)
             pin = "  ·  pinned" if self.services.is_pinned(name) else ""
             self.d_name.setText(f"<b>{esc(name)}</b><span style='color:{dim}'>.service{pin}</span>")
-            self.d_desc.setText(esc(info.description))
+            self.d_desc.setText(info.description)
             a_col = active_color(info.active) or "gray"
             u_col = UNIT_COLORS.get(info.unit, "gray")
             self.d_badges.setText(
