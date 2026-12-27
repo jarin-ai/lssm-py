@@ -112,8 +112,12 @@ class MainWindowLogic:
             self._set_action_enabled(key, has_script)
         if name is not None:
             info = self.services.get(name)
-            if info.unit == "static":  # "systemctl enable" does nothing, but reports success
+            if info.unit == "static" or info.is_missing:  # for static, "enable" does nothing but succeeds
                 self._set_action_enabled("svc-toggle-enabled", False)
+            if info.is_missing:  # its processes may still run: Stop stays available
+                self._set_action_enabled("svc-restart", False)
+                if not info.is_active:
+                    self._set_action_enabled("svc-toggle-active", False)
             self._show_service_buttons(service_buttons(info, self.services.is_pinned(name)))
 
     # -- services ---------------------------------------------------------

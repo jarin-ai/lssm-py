@@ -21,6 +21,7 @@ from .audit import AuditLog
 
 # ActiveState values and UnitFileState values are used by the UI for colouring.
 TRANSITIONAL_STATES = {"activating", "reloading", "deactivating"}
+NOT_FOUND = "not-found"  # systemd's LoadState, shown in place of the UnitFileState
 
 # How long the first query watches the CPU counters (later ones compare with the query before).
 CPU_SAMPLE_SECONDS = 0.5
@@ -52,6 +53,11 @@ class ServiceInfo:
     @property
     def is_enabled(self) -> bool:
         return self.unit == "enabled"
+
+    @property
+    def is_missing(self) -> bool:
+        """Has no unit file, e.g. a pinned service that was uninstalled."""
+        return self.unit == NOT_FOUND
 
 
 @dataclass
@@ -133,7 +139,8 @@ def _number(block: dict[str, str], key: str) -> int | None:
 
 def _apply_show_block(info: ServiceInfo, block: dict[str, str]) -> None:
     info.active = block.get("ActiveState") or "inactive"
-    info.unit = block.get("UnitFileState") or "disabled"
+    info.unit = (NOT_FOUND if block.get("LoadState") == NOT_FOUND
+                 else block.get("UnitFileState") or "disabled")
     info.description = block.get("Description") or "No description available"
     info.pid = _number(block, "MainPID") or 0
     memory = _number(block, "MemoryCurrent")
@@ -162,7 +169,7 @@ def _read_services(names: list[str]) -> dict[str, ServiceInfo]:
         lookup[strip_service_suffix(name)] = name
 
     out = _query(["systemctl", "show",
-                  "--property=Id,Names,ActiveState,UnitFileState,Description,MainPID,"
+                  "--property=Id,Names,LoadState,ActiveState,UnitFileState,Description,MainPID,"
                   "MemoryCurrent,CPUUsageNSec",
                   "--", *filter(_is_queryable, names)])
     sampled_at = time.monotonic()

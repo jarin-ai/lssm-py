@@ -176,6 +176,18 @@ class ServiceParsingTests(unittest.TestCase):
         self.assertEqual(info["syslog"].description, "System Logging Service")
         self.assertEqual(info["syslog"].mem_mb, 1.0)
 
+    def test_an_uninstalled_service_is_not_found(self) -> None:
+        show = ("Id=gone.service\nLoadState=not-found\nActiveState=inactive\nUnitFileState=\n\n"
+                "Id=run-1.service\nLoadState=loaded\nActiveState=active\nUnitFileState=\n")
+        info = self.query(show, ["gone", "run-1"])
+        self.assertEqual((info["gone"].active, info["gone"].unit), ("inactive", "not-found"))
+        self.assertEqual(info["run-1"].unit, "disabled")
+
+    def test_the_load_state_is_queried(self) -> None:
+        with mock.patch.object(services, "_run", return_value=completed()) as run:
+            services.query_services(["cron"], {"cron": ServiceInfo("cron")})
+        self.assertRegex(" ".join(run.call_args.args[0]), r"--property=\S*\bLoadState\b")
+
     def test_a_failing_systemctl_is_an_error(self) -> None:
         for query in (services.list_unit_files, lambda: services.query_services(["cron"])):
             failed = completed(stderr="Failed to connect to bus: No such file\nmore", rc=1)
@@ -1251,6 +1263,18 @@ class WindowLogicTests(TmpDirTest):
         self.win._update_actions()
         self.assertFalse(self.win.enabled["svc-toggle-enabled"])
         self.assertTrue(self.win.enabled["svc-restart"])
+
+    def test_uninstalled_services_can_only_be_stopped(self) -> None:
+        info = self.win.services.info["cron"]
+        info.unit, info.active = "not-found", "inactive"
+        self.win._update_actions()
+        for key in ("svc-toggle-active", "svc-restart", "svc-toggle-enabled"):
+            self.assertFalse(self.win.enabled[key], key)
+        self.assertTrue(self.win.enabled["svc-pin"])
+        info.active = "active"  # uninstalled, but its processes still run
+        self.win._update_actions()
+        self.assertTrue(self.win.enabled["svc-toggle-active"])
+        self.assertFalse(self.win.enabled["svc-restart"])
 
     def test_service_actions_are_off_in_the_scripts_view(self) -> None:
         win = self.win

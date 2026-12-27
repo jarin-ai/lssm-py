@@ -9,7 +9,7 @@ from typing import Callable
 
 from .audit import AuditLog
 from .scripts import Script, ScriptStore, invalid_entry_reason, invalid_path_reason
-from .services import TRANSITIONAL_STATES, ActionResult, ServiceInfo, past_tense
+from .services import NOT_FOUND, TRANSITIONAL_STATES, ActionResult, ServiceInfo, past_tense
 from .toolkits import INSTALL_HINTS, label
 
 AUTO_REFRESH_SECONDS = 5
@@ -22,7 +22,8 @@ C_WARN = "#e5a50a"
 C_ACCENT = "#9141ac"
 
 ACTIVE_COLORS = {"active": C_SUCCESS, "failed": C_ERROR}
-UNIT_COLORS = {"enabled": C_SUCCESS, "masked": C_ERROR, "static": C_WARN, "indirect": C_WARN}
+UNIT_COLORS = {"enabled": C_SUCCESS, "masked": C_ERROR, NOT_FOUND: C_ERROR, "static": C_WARN,
+               "indirect": C_WARN}
 
 # Text colours for status messages and log highlighting.
 STATUS_COLORS = {"success": "#26a269", "warning": "#c88800", "error": "#e01b24"}
