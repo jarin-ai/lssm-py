@@ -9,6 +9,7 @@ from __future__ import annotations
 import codecs
 import os
 import re
+import select
 import subprocess
 import threading
 from pathlib import Path
@@ -428,6 +429,7 @@ class ScriptEditDialog:
 # callback at a time.  The reader pauses once this much text is waiting, so a
 # script printing without pause neither floods the main loop nor eats memory.
 _OUTPUT_BACKLOG = 262144
+_PIPE_SIZE = 65536  # Linux default
 _OUTPUT_MAX_LINES = 10000  # like the VTE scrollback
 
 # Message kinds of uicommon's messages -> result bar types.
@@ -580,11 +582,27 @@ class ScriptRunDialog(ScriptRunLogic):
         self._finish(exit_code_from_returncode(os.waitstatus_to_exitcode(status)))
 
     def _pump_output(self, proc: subprocess.Popen) -> None:
-        """Reader thread (no VTE): pass output to the main loop, then the exit code."""
+        """Reader thread (no VTE): pass output to the main loop, then the exit code.
+
+        A program left in the background may keep the output open, so this
+        ends when the script exits rather than at the end of the output.
+        """
         assert proc.stdout is not None
         decoder = codecs.getincrementaldecoder("utf-8")("replace")
-        for chunk in iter(lambda: proc.stdout.read1(65536), b""):
-            self._post_output(decoder.decode(chunk))
+        left = _PIPE_SIZE  # at most this much written before the exit is still unread
+        with proc.stdout as out:
+            while left > 0:
+                exited = proc.poll() is not None  # checked before reading, so nothing is missed
+                if not select.select([out], [], [], 0 if exited else 0.1)[0]:
+                    if exited:
+                        break
+                    continue
+                chunk = os.read(out.fileno(), _PIPE_SIZE)
+                if not chunk:
+                    break
+                if exited:
+                    left -= len(chunk)
+                self._post_output(decoder.decode(chunk))
         self._post_output(decoder.decode(b"", final=True))
         code = exit_code_from_returncode(proc.wait())
         GLib.idle_add(lambda: self._flush_output() or self._finish(code))

@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -871,6 +872,39 @@ class GtkHighlightTests(unittest.TestCase):
                 "plain \u2028 error inside one line\n     Active: active (running)\n")
         self.assertEqual(self.tagged_lines(text),
                          ["", "error", "error", "warn", "warn", "error", "ok", ""])
+
+
+@unittest.skipIf(_gtk_dialogs() is None, "GTK 4 is not installed")
+class GtkOutputTests(unittest.TestCase):
+    """The reader thread of the run window without VTE."""
+
+    def pump(self, command: str) -> tuple[str, list[int]]:
+        dialogs = _gtk_dialogs()
+        proc = subprocess.Popen(["bash", "-c", command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                start_new_session=True)
+        self.addCleanup(terminate_process_group, proc.pid)  # what is left in the background
+        output: list[str] = []
+        codes: list[int] = []
+        runner = object.__new__(dialogs.ScriptRunDialog)
+        runner._post_output = output.append
+        runner._flush_output = lambda: None
+        runner._finish = codes.append
+        with mock.patch.object(dialogs.GLib, "idle_add", lambda callback: callback()):
+            runner._pump_output(proc)
+        return "".join(output), codes
+
+    def test_all_output_and_the_exit_code(self) -> None:
+        output, codes = self.pump("head -c 300000 /dev/zero | tr '\\0' x; echo end; exit 3")
+        self.assertEqual((len(output), output[-4:], codes), (300004, "end\n", [3]))
+
+    def test_does_not_wait_for_background_programs(self) -> None:
+        start = time.monotonic()
+        self.assertEqual(self.pump("sleep 5 & echo done"), ("done\n", [0]))
+        self.assertLess(time.monotonic() - start, 3)
+
+    def test_does_not_read_on_from_a_background_program(self) -> None:
+        output, codes = self.pump("yes & echo done")
+        self.assertEqual(codes, [0])
 
 
 class UiCommonTests(unittest.TestCase):
