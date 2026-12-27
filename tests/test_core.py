@@ -797,10 +797,19 @@ class ToolkitTests(TmpDirTest):
         self.assertEqual(toolkits.qt_binding_candidates({}), ["PyQt6", "PySide6"])
         self.assertEqual(toolkits.qt_binding_candidates({"QT_API": "pyside6"}), ["PySide6", "PyQt6"])
 
-    def test_is_available_imports_nothing(self) -> None:
-        found = {"gi"}
+    def test_gtk_is_available_only_with_gtk_4(self) -> None:
+        gi = mock.Mock()
+        with mock.patch.dict("sys.modules", gi=gi):
+            self.assertTrue(toolkits.is_available("gtk"))
+            gi.require_version.assert_called_once_with("Gtk", "4.0")
+            gi.require_version.side_effect = ValueError("Namespace Gtk not available for version 4.0")
+            self.assertFalse(toolkits.is_available("gtk"))  # a GTK 3 desktop
+        with mock.patch.dict("sys.modules", gi=None):
+            self.assertFalse(toolkits.is_available("gtk"))  # no PyGObject
+
+    def test_is_available_does_not_import_qt(self) -> None:
+        found = set()
         find = lambda name: object() if name in found else None  # noqa: E731
-        self.assertTrue(toolkits.is_available("gtk", find))
         self.assertFalse(toolkits.is_available("qt", find))
         found.add("PySide6")
         self.assertTrue(toolkits.is_available("qt", find))

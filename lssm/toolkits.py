@@ -52,10 +52,15 @@ def _spec_exists(name: str, find_spec: Callable) -> bool:
 
 
 def is_available(toolkit: str, find_spec: Callable = importlib.util.find_spec) -> bool:
-    """Cheap check whether the toolkit's Python bindings are installed (nothing is imported)."""
+    """Cheap check whether the toolkit is installed (the toolkit itself is not imported)."""
     if toolkit == TOOLKIT_QT:
         return any(_spec_exists(b, find_spec) for b in QT_BINDINGS)
-    return _spec_exists("gi", find_spec)
+    try:  # "gi" alone is not enough: GTK 3 desktops have it too
+        import gi
+        gi.require_version("Gtk", "4.0")
+    except (ImportError, ValueError):
+        return False
+    return True
 
 
 # ---------------------------------------------------------------------------
