@@ -192,7 +192,7 @@ def service_action_result(action: str, name: str, result: ActionResult | None,
     if result.ok:
         return f"Success: '{name}' {past_tense(action)}.", "success"
     if result.cancelled:
-        return f"Action cancelled: '{action}' on '{name}' (authentication dismissed).", "warning"
+        return f"Action cancelled: '{action}' on '{name}' ({result.message}).", "warning"
     return f"Error: Failed to {action} '{name}': {result.message}", "error"
 
 

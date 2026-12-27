@@ -360,6 +360,16 @@ class ActionTests(unittest.TestCase):
         self.assertEqual(calls[1][:2], ["pkexec", "systemctl"])
         self.assertTrue(res.cancelled)
 
+    def test_a_dismissed_password_dialog_is_no_failure(self) -> None:
+        # What systemctl reports when the desktop's password dialog is dismissed.
+        denied = completed(stderr="Failed to stop cron.service: Access denied\nSee system logs", rc=4)
+        with mock.patch.object(services, "_run", return_value=denied):
+            with mock.patch("os.geteuid", return_value=1000):
+                self.assertEqual(services.run_systemctl_action("stop", "cron"),
+                                 ActionResult(False, "password prompt dismissed or access denied", True))
+            with mock.patch("os.geteuid", return_value=0):  # root is never asked: a real failure
+                self.assertFalse(services.run_systemctl_action("stop", "cron").cancelled)
+
 
 class ServiceStoreTests(TmpDirTest):
     def make_store(self) -> ServiceStore:
@@ -983,6 +993,8 @@ class MessageTests(TmpDirTest):
                          ("Success: 'cron' stopped.", "success"))
         self.assertEqual(result("start", "cron", ActionResult(False, "authentication dismissed", True), None),
                          ("Action cancelled: 'start' on 'cron' (authentication dismissed).", "warning"))
+        self.assertEqual(result("start", "cron", ActionResult(False, "why", True), None)[0],
+                         "Action cancelled: 'start' on 'cron' (why).")
         self.assertEqual(result("start", "cron", ActionResult(False, "Unit not found."), None),
                          ("Error: Failed to start 'cron': Unit not found.", "error"))
         self.assertEqual(result("start", "cron", None, OSError("boom")),

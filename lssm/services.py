@@ -248,6 +248,9 @@ def run_systemctl_action(action: str, service: str) -> ActionResult:
         return ActionResult(True, "")
 
     err = (proc.stderr or proc.stdout or "").strip()
+    if os.geteuid() != 0 and "access denied" in err.lower():
+        # A dismissed password dialog and a missing permission give the same message.
+        return ActionResult(False, "password prompt dismissed or access denied", cancelled=True)
     needs_auth = any(m in err.lower() for m in _AUTH_NEEDED_MARKERS)
     if os.geteuid() != 0 and needs_auth and shutil.which("pkexec"):
         try:
