@@ -454,6 +454,13 @@ class ServiceStoreTests(TmpDirTest):
         store.config_file.chmod(0o600)
         self.assertEqual(store.read_pinned(), ["Cron", "ssh"])
 
+    def test_names_that_are_not_utf8_can_be_unpinned(self) -> None:
+        store = self.make_store()
+        store.config_file.write_bytes(b"# \xe1\ncaf\xe9\ncron\n")  # Latin-1
+        store.load_pinned()
+        self.assertEqual(store.unpin("caf\ufffd"), "'caf\ufffd' unpinned.")
+        self.assertEqual(store.config_file.read_bytes(), b"# \xe1\ncron\n")
+
     def test_failed_save_leaves_the_pins_unchanged(self) -> None:
         store = self.make_store()
         with mock.patch.object(fsutil, "write_text", side_effect=PermissionError("denied")):
@@ -537,6 +544,13 @@ class ScriptTests(TmpDirTest):
                 change()
         store.config_file.chmod(0o600)
         self.assertEqual(store.config_file.read_text(), "a=/a.sh\n")
+
+    def test_names_that_are_not_utf8_can_be_removed(self) -> None:
+        store = ScriptStore(self.tmp / "scripts.conf", self.audit, self.tmp)
+        store.config_file.write_bytes(b"z\xe1loha=/a.sh\nb=/b\xe1.sh\n")
+        store.load()
+        self.assertIn("Removed", store.remove(store.scripts[0].name))
+        self.assertEqual(store.config_file.read_bytes(), b"b=/b\xe1.sh\n")
 
     def test_failed_save_leaves_the_scripts_unchanged(self) -> None:
         store = ScriptStore(self.tmp / "scripts.conf", self.audit, self.tmp)

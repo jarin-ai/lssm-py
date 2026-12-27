@@ -89,7 +89,7 @@ def build_run_argv(path: str, as_admin: bool = False, *,
 
 def _parse_line(line: str) -> Script | None:
     """The entry on a line of the config file; None for a comment or anything else."""
-    line = line.strip()
+    line = fsutil.displayed(line).strip()
     if line.startswith("#"):
         return None
     name, _sep, path = line.partition("=" if "=" in line else ":")

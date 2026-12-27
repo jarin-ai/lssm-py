@@ -288,7 +288,7 @@ def _sort_key(name: str) -> tuple[str, str]:
 
 def _pinned_name(line: str) -> str:
     """The service a line of the pinned config names; "" for a comment or an empty line."""
-    line = line.strip()
+    line = fsutil.displayed(line).strip()
     return "" if line.startswith("#") else strip_service_suffix(line)
 
 

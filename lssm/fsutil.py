@@ -99,6 +99,11 @@ def read_config_lines(path: Path) -> list[str]:
         return []
 
 
+def displayed(line: str) -> str:
+    """A line of :func:`read_config_lines` as :func:`read_config` returns it."""
+    return line.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
 def write_lines(path: Path, lines: list[str]) -> None:
     write_text(path, "".join(f"{line}\n" for line in lines))
 
