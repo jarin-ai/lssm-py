@@ -68,7 +68,10 @@ class ScriptRunLogic:
             self._fail_before_start(str(exc))
             return
         self._set_state(True, "Running")
-        error = self._spawn(argv)
+        try:
+            error = self._spawn(argv)
+        except OSError as exc:  # e.g. no free terminal, or the working directory was deleted
+            error = str(exc)
         if error is not None:
             self._finish(None, f"failed to start: {error}")
 

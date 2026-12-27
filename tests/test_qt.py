@@ -130,6 +130,12 @@ class ScriptRunTests(QtTest):
             self.run_script("exit 0\n", as_admin=True)
         self.assertEqual(self.finished[1:], [(None, "sudo is not installed")])
 
+    def test_no_free_terminal(self) -> None:
+        with mock.patch("os.openpty", side_effect=OSError("out of pty devices")):
+            dialog = self.run_script("exit 0\n")
+        self.assertFalse(dialog.running)
+        self.assertEqual(self.finished, [(None, "failed to start: out of pty devices")])
+
     def test_running_elsewhere(self) -> None:
         dialog = self.run_script("exit 0\n", is_running=lambda path: True)
         self.assertFalse(dialog.running)
