@@ -228,6 +228,7 @@ lssm/
 tests/
   test_core.py      unit tests for the non-GUI core
   test_qt.py        runs scripts in the real Qt window, without a display (skipped without Qt)
+  test_gtk.py       the real GTK main window, never shown (skipped without GTK 4 or a display)
 ```
 
 Tests:
