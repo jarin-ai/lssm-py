@@ -488,8 +488,10 @@ class PtyTerminal(QtWidgets.QPlainTextEdit):
 
     def _on_readable(self, *_a) -> None:
         if not self._read_available():
+            # Only stop listening: a script that redirected all its output is still
+            # running, and closing the terminal would kill it with SIGHUP.
             self._finish_output()
-            self._close_master()
+            self._notifier.setEnabled(False)
 
     def _check_exit(self) -> None:
         if self._proc is None or self._proc.poll() is None:

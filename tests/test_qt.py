@@ -76,6 +76,13 @@ class ScriptRunTests(unittest.TestCase):
         self.assertEqual(self.finished[1], (0, ""))  # the earlier stop is forgotten
         self.assertEqual(dialog.windowTitle(), "Finished: b")
 
+    def test_script_that_redirects_everything_runs_to_its_end(self) -> None:
+        log = self.tmp / "log"
+        self.run_script(f"exec </dev/null >'{log}' 2>&1\nsleep 0.3\necho finished\n")
+        self.wait(lambda: self.finished)
+        self.assertEqual(self.finished, [(0, "")])
+        self.assertEqual(log.read_text(), "finished\n")
+
     def test_terminate_reports_at_once(self) -> None:
         dialog = self.run_script("sleep 60\n")
         pid = dialog.pid
