@@ -14,7 +14,8 @@ from ..services import ServiceStore
 from ..toolkits import TOOLKIT_QT, TOOLKITS, is_available, label, request_restart
 from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, SHORTCUTS, STATUS_COLORS,
                         UNIT_COLORS, accel_label, active_color, audit_note, metric_texts,
-                        scripts_count_text, services_count_text, services_empty_text, toolkit_change_message)
+                        scripts_count_text, scripts_empty_text, services_count_text, services_empty_text,
+                        toolkit_change_message)
 from ..windowlogic import MainWindowLogic
 from . import dialogs
 from .compat import API, QT_VERSION, QtCore, QtGui, QtWidgets, Qt, enum_value
@@ -687,7 +688,7 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         add_btn.clicked.connect(self.on_script_add)
         empty, self.scr_empty_title, self.scr_empty_sub = self._empty_state(
             icon(("utilities-terminal", "application-x-executable"), SP.SP_ComputerIcon),
-            "No Scripts Yet", "Register shell scripts here to run them with one click.", add_btn)
+            "", "", add_btn)
         self.scr_empty_btn = add_btn
         self.scr_stack = QtWidgets.QStackedWidget()
         self.scr_stack.addWidget(view)
@@ -857,16 +858,10 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
             self.scr_view.scrollTo(index)
         else:
             self.scr_stack.setCurrentWidget(self.scr_empty_page)
-            if self.scripts.scripts:
-                self.scr_empty_title.setText("No Matching Scripts")
-                self.scr_empty_sub.setText("No script name or path matches the search filter.")
-                self.scr_empty_btn.hide()
-            else:
-                self.scr_empty_title.setText("No Scripts Yet")
-                self.scr_empty_sub.setText(
-                    "Register shell scripts to run them with one click.\n"
-                    f"They are stored in {self.scripts.config_file}")
-                self.scr_empty_btn.show()
+            title, subtitle = scripts_empty_text(len(self.scripts.scripts), self.scripts.config_file)
+            self.scr_empty_title.setText(title)
+            self.scr_empty_sub.setText(subtitle)
+            self.scr_empty_btn.setVisible(not self.scripts.scripts)
         self._on_script_selected()
         self._update_counts()
 
@@ -966,10 +961,6 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
             self.set_status(f"Auto-refresh every {AUTO_REFRESH_SECONDS} s enabled." if enabled
                             else "Auto-refresh disabled.")
             self.save_setting(auto_refresh=enabled)
-
-    def _auto_refresh_tick(self) -> None:
-        if self.current_view == "services" and not self._refresher.running:
-            self.refresh_services()
 
     def _on_theme_selected(self, theme: str) -> None:
         if theme == self.settings.prefs.theme:
@@ -1073,19 +1064,6 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
 
     def _refresh_service_rows(self) -> None:
         self.svc_model.refresh()
-
-    # ------------------------------------------------------------------
-    # Service actions
-    # ------------------------------------------------------------------
-    def _pin_selected(self) -> None:
-        name = self.selected_service()
-        if name:
-            self._svc_pin(name)
-
-    def _unpin_selected(self) -> None:
-        name = self.selected_service()
-        if name:
-            self._svc_unpin(name)
 
     # ------------------------------------------------------------------
     # Script actions

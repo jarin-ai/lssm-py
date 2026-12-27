@@ -15,16 +15,16 @@ from unittest import mock
 from lssm import __main__ as entry
 from lssm import fsutil, prefs, services, toolkits
 from lssm.audit import AuditLog
-from lssm.config import parse_args, resolve_paths
+from lssm.config import build_parser, parse_args, resolve_paths
 from lssm.refresh import ServiceRefresher
 from lssm.scripts import (ElevationError, Script, ScriptStore, build_run_argv, invalid_entry_reason,
                           invalid_name_reason, invalid_path_reason, normalize_path, parse_scripts,
                           terminate_process_group)
 from lssm.services import ActionResult, ServiceInfo, ServiceStore, parse_show_output, past_tense
 from lssm.termtext import TerminalText
-from lssm.uicommon import (TERMINATED_NOTE, accel_label, audit_note, classify_log_line,
+from lssm.uicommon import (SHORTCUTS, TERMINATED_NOTE, accel_label, audit_note, classify_log_line,
                            metric_texts, script_edit_hints,
-                           script_result_banner, script_result_status, scripts_count_text,
+                           script_result_banner, script_result_status, scripts_count_text, scripts_empty_text,
                            service_action_cancelled, service_action_question, service_action_result,
                            service_action_running, services_count_text, services_empty_text,
                            toolkit_change_message)
@@ -60,6 +60,13 @@ class ConfigTests(TmpDirTest):
         self.assertEqual((p.config_file, p.log_file, p.scripts_config_file),
                          (here / "a.conf", here / "a.log", here / "s.conf"))
         self.assertEqual(p.prefs_file.parent, here)
+
+    def test_help_lists_every_shortcut(self) -> None:
+        text = build_parser().format_help()
+        self.assertRegex(text, r"Shift\+Enter +Run the selected script as administrator")
+        for _title, items in SHORTCUTS:
+            for _keys, description in items:
+                self.assertIn(description, text)
 
     def test_scripts_dir_argument(self) -> None:
         p = resolve_paths(scripts=str(self.tmp))
@@ -986,6 +993,12 @@ class MessageTests(TmpDirTest):
         self.assertEqual(services_empty_text("web")[0], "No Matching Services")
         self.assertEqual(services_empty_text("")[0], "No Services")  # not blamed on the search
 
+    def test_scripts_empty_text(self) -> None:
+        self.assertEqual(scripts_empty_text(3, Path("/s.conf"))[0], "No Matching Scripts")
+        title, subtitle = scripts_empty_text(0, Path("/s.conf"))
+        self.assertEqual(title, "No Scripts Yet")
+        self.assertIn("/s.conf", subtitle)
+
     def test_script_edit_hints(self) -> None:
         store = ScriptStore(self.tmp / "scripts.conf", self.audit)
         existing = self.tmp / "b.sh"
@@ -1375,6 +1388,29 @@ class WindowLogicTests(TmpDirTest):
         win.on_svc_pin_toggle()
         self.assertEqual(win.services.pinned, [])
         self.assertEqual(win.statuses[-1], ("'cron' unpinned.", "info"))
+
+    def test_pin_and_unpin_keys(self) -> None:
+        win = self.win
+        win._unpin_selected()
+        self.assertEqual(win.statuses[-1], ("'cron' is not pinned.", "info"))
+        win._pin_selected()
+        win._pin_selected()
+        self.assertEqual(win.statuses[-1], ("'cron' is already pinned.", "info"))
+        win.selected = None
+        win._unpin_selected()
+        self.assertEqual(win.services.pinned, ["cron"])
+
+    def test_auto_refresh_tick(self) -> None:
+        win = self.win
+        win._refresher.running = True
+        self.assertTrue(win._auto_refresh_tick())  # keeps the GTK timer going
+        win._refresher.running = False
+        win.current_view = "scripts"
+        win._auto_refresh_tick()
+        win._refresher.request.assert_not_called()
+        win.current_view = "services"
+        win._auto_refresh_tick()
+        win._refresher.request.assert_called_once()
 
     def test_pin_save_error(self) -> None:
         with mock.patch.object(fsutil, "write_text", side_effect=PermissionError("denied")):

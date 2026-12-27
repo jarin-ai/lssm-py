@@ -14,25 +14,12 @@ from pathlib import Path
 from . import APP_NAME, __version__
 from .prefs import PREFS_FILENAME
 from .toolkits import TOOLKITS
+from .uicommon import shortcuts_text
 
-_EPILOG = """\
-Keyboard shortcuts (when the text cursor is not in a text field):
-  s            Toggle between Services and Scripts view
-  f, /, Ctrl+F Search (filters by name and description / path)
-  Esc          Clear the search filter
-  a            Pin service (services) / add script (scripts)
-  x, Delete    Unpin service (services) / remove script (scripts)
-  Enter        Show service status / run selected script
-  Ctrl+Enter   Start or stop the selected service
-  Ctrl+R       Restart the selected service
-  Ctrl+E       Enable or disable the selected service
-  j            Journal log viewer (services)
-  i            systemctl status viewer (services)
-  d            Toggle resource columns (CPU / Memory / PID)
-  r, F5        Refresh systemd cache / reload scripts
-  c            Clear config and audit log (asks for confirmation)
-  h, F1        Keyboard shortcuts window
-  q, Ctrl+Q    Quit
+_EPILOG = f"""\
+Keyboard shortcuts (single letters work when the text cursor is not in a text field)
+
+{shortcuts_text()}
 
 Examples:
   lssm-gui

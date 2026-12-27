@@ -18,8 +18,8 @@ from ..refresh import ServiceRefresher  # noqa: E402
 from ..scripts import Script, ScriptStore  # noqa: E402
 from ..services import ServiceStore  # noqa: E402
 from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, UNIT_COLORS,  # noqa: E402
-                        active_color, audit_note, metric_texts, scripts_count_text, services_count_text,
-                        services_empty_text)
+                        active_color, audit_note, metric_texts, scripts_count_text, scripts_empty_text,
+                        services_count_text, services_empty_text)
 from ..windowlogic import MainWindowLogic  # noqa: E402
 from . import dialogs  # noqa: E402
 
@@ -447,8 +447,7 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         add_btn = Gtk.Button(label="_Add Script…", use_underline=True, action_name="win.script-add")
         add_btn.add_css_class("suggested-action")
         none, self.scr_empty_title, self.scr_empty_sub = _empty_state(
-            "utilities-terminal-symbolic", "No Scripts Yet",
-            "Register shell scripts here to run them with one click.", add_btn)
+            "utilities-terminal-symbolic", "", "", add_btn)
         self.scr_empty_btn = add_btn
         self.scr_stack = Gtk.Stack(vexpand=True)
         self.scr_stack.add_named(scrolled, "list")
@@ -854,16 +853,10 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
             self._select_row(self.scr_view, position)
         else:
             self.scr_stack.set_visible_child_name("empty")
-            if self.scripts.scripts:
-                self.scr_empty_title.set_text("No Matching Scripts")
-                self.scr_empty_sub.set_text("No script name or path matches the search filter.")
-                self.scr_empty_btn.set_visible(False)
-            else:
-                self.scr_empty_title.set_text("No Scripts Yet")
-                self.scr_empty_sub.set_text(
-                    f"Register shell scripts to run them with one click.\n"
-                    f"They are stored in {self.scripts.config_file}")
-                self.scr_empty_btn.set_visible(True)
+            title, subtitle = scripts_empty_text(len(self.scripts.scripts), self.scripts.config_file)
+            self.scr_empty_title.set_text(title)
+            self.scr_empty_sub.set_text(subtitle)
+            self.scr_empty_btn.set_visible(not self.scripts.scripts)
         self._on_script_selected()
         self._update_counts()
 
@@ -969,11 +962,6 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         self.save_setting(window_maximized=self._maximized,
                           window_width=width if width > 0 else prefs.window_width,
                           window_height=height if height > 0 else prefs.window_height)
-
-    def _auto_refresh_tick(self) -> bool:
-        if self.current_view == "services" and not self._refresher.running:
-            self.refresh_services()
-        return True
 
     def on_open_config_dir(self) -> None:
         folder = self.paths.config_file.parent
@@ -1147,16 +1135,12 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
                 self._focus_current_list()
         elif key == Gdk.KEY_a:
             if services:
-                name = self.selected_service()
-                if name:
-                    self._svc_pin(name)
+                self._pin_selected()
             else:
                 act("script-add")
         elif key in (Gdk.KEY_x, Gdk.KEY_Delete):
             if services:
-                name = self.selected_service()
-                if name:
-                    self._svc_unpin(name)
+                self._unpin_selected()
             else:
                 act("script-remove")
         elif key == Gdk.KEY_j and services:

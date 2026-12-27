@@ -124,6 +124,11 @@ class MainWindowLogic:
         """
         self._refresher.request(reload_units, then)
 
+    def _auto_refresh_tick(self) -> bool:
+        if self.current_view == "services" and not self._refresher.running:
+            self.refresh_services()
+        return True  # GTK: keep the timer
+
     def _on_services_refreshed(self, error: BaseException | None) -> None:
         self._populate_services()
         if error is not None:
@@ -182,6 +187,16 @@ class MainWindowLogic:
             self._svc_unpin(name)
         else:
             self._svc_pin(name)
+
+    def _pin_selected(self) -> None:
+        name = self.selected_service()
+        if name:
+            self._svc_pin(name)
+
+    def _unpin_selected(self) -> None:
+        name = self.selected_service()
+        if name:
+            self._svc_unpin(name)
 
     def _svc_pin(self, name: str) -> None:
         try:

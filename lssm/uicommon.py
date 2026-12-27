@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+from pathlib import Path
 from typing import Callable
 
 from .audit import AuditLog
@@ -76,6 +77,12 @@ def accel_label(accels: str) -> str:
         key = _KEY_LABELS.get(accel, accel.upper() if len(accel) == 1 else accel)
         labels.append(mods + key)
     return ", ".join(labels)
+
+
+def shortcuts_text() -> str:
+    """The shortcut table as plain text, for ``--help``."""
+    return "\n".join(f"{title}:\n" + "\n".join(f"  {accel_label(keys):<18}{desc}" for keys, desc in items)
+                     for title, items in SHORTCUTS)
 
 
 def active_color(active: str) -> str | None:
@@ -220,6 +227,14 @@ def services_empty_text(query: str) -> tuple[str, str]:
 
 def scripts_count_text(shown: int, total: int, query: str = "") -> str:
     return f"{shown} of {total} scripts{_filter_suffix(query)}"
+
+
+def scripts_empty_text(total: int, config_file: Path) -> tuple[str, str]:
+    """(title, subtitle) shown instead of an empty scripts list; ``total`` scripts are registered."""
+    if total:
+        return "No Matching Scripts", "No script name or path matches the search filter."
+    return ("No Scripts Yet", "Register shell scripts to run them with one click.\n"
+                              f"They are stored in {config_file}")
 
 
 # ---------------------------------------------------------------------------
