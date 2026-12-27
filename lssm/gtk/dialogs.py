@@ -625,7 +625,7 @@ class ScriptRunDialog(ScriptRunLogic):
 
     def _flush_output(self) -> bool:
         with self._out_lock:
-            text = "".join(self._out_pending)
+            text = "".join(self._out_pending).replace("\0", "\ufffd")  # insert() stops at a NUL character
             self._out_pending.clear()
             self._out_len = 0
             self._out_scheduled = False

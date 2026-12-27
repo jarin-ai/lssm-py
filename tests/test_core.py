@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -960,6 +961,15 @@ class GtkOutputTests(unittest.TestCase):
     def test_all_output_and_the_exit_code(self) -> None:
         output, codes = self.pump("head -c 300000 /dev/zero | tr '\\0' x; echo end; exit 3")
         self.assertEqual((len(output), output[-4:], codes), (300004, "end\n", [3]))
+
+    def test_output_with_a_nul_character_is_shown_completely(self) -> None:
+        dialogs = _gtk_dialogs()
+        runner = object.__new__(dialogs.ScriptRunDialog)
+        runner._out_lock, runner._out_room = threading.Lock(), threading.Event()
+        runner._out_pending, runner._closed = ["before\0", "after\n"], False
+        runner.buffer, runner.text_view = dialogs.Gtk.TextBuffer(), mock.Mock()
+        runner._flush_output()
+        self.assertEqual(runner.buffer.props.text, "before\ufffdafter\n")
 
     def test_does_not_wait_for_background_programs(self) -> None:
         start = time.monotonic()
