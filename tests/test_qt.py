@@ -136,6 +136,11 @@ class ScriptRunTests(QtTest):
         self.assertFalse(dialog.running)
         self.assertEqual(self.finished, [(None, "failed to start: out of pty devices")])
 
+    def test_paths_are_shown_as_they_are(self) -> None:
+        dialog = self.run_script("exit 0\n")
+        for label in (dialog.path_lbl, dialog.result_bar):
+            self.assertEqual(label.textFormat(), Qt.TextFormat.PlainText)
+
     def test_running_elsewhere(self) -> None:
         dialog = self.run_script("exit 0\n", is_running=lambda path: True)
         self.assertFalse(dialog.running)
@@ -180,6 +185,13 @@ class MainWindowTests(QtTest):
         window = self.open_window()
         self.assertEqual(window.d_desc.text(), "Sound & <b>Video</b>")
         self.assertEqual(window.d_desc.textFormat(), Qt.TextFormat.PlainText)
+
+    def test_status_is_shown_as_it_is(self) -> None:
+        window = self.open_window()
+        window.set_status("Script 'a <b>x</b>' finished")
+        self.assertEqual(window.status_label.toolTip(), "<span>Script 'a &lt;b&gt;x&lt;/b&gt;' finished</span>")
+        for label in (window.status_label, window.scr_empty_sub):
+            self.assertEqual(label.textFormat(), Qt.TextFormat.PlainText)
 
     def test_closing_logs_an_unfinished_action(self) -> None:
         window = self.open_window()

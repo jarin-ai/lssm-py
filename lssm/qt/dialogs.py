@@ -670,6 +670,7 @@ class ScriptRunDialog(ScriptRunLogic, QtWidgets.QDialog):
         self.running_lbl = QtWidgets.QLabel()
         self.running_lbl.setStyleSheet("color: #2ec27e; font-weight: bold")
         self.path_lbl = QtWidgets.QLabel()
+        self.path_lbl.setTextFormat(Qt.TextFormat.PlainText)
         self.path_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.stop_btn = QtWidgets.QPushButton("&Stop")
         self.stop_btn.setIcon(icon("process-stop", SP.SP_MediaStop))
@@ -686,6 +687,7 @@ class ScriptRunDialog(ScriptRunLogic, QtWidgets.QDialog):
         bar.addWidget(self.stop_btn)
 
         self.result_bar = QtWidgets.QLabel()
+        self.result_bar.setTextFormat(Qt.TextFormat.PlainText)
         self.result_bar.setContentsMargins(12, 6, 12, 6)
         self.result_bar.hide()
 

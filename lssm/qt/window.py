@@ -471,6 +471,7 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         sub_lbl = self._dim_label(subtitle)
         sub_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         sub_lbl.setWordWrap(True)
+        sub_lbl.setTextFormat(Qt.TextFormat.PlainText)
         for widget in (image, title_lbl, sub_lbl):
             box.addWidget(widget)
         if button is not None:
@@ -547,6 +548,7 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         self.status_busy = dialogs.busy_indicator()
         self.status_icon = QtWidgets.QLabel()
         self.status_label = QtWidgets.QLabel()
+        self.status_label.setTextFormat(Qt.TextFormat.PlainText)
         self.status_label.setSizePolicy(QtWidgets.QSizePolicy.Policy.Ignored,
                                         QtWidgets.QSizePolicy.Policy.Preferred)
         bar.addWidget(self.status_busy)
@@ -732,7 +734,7 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
 
     def set_status(self, text: str, kind: str = "info", busy: bool = False) -> None:
         self.status_label.setText(text)
-        self.status_label.setToolTip(text)
+        self.status_label.setToolTip(f"<span>{esc(text)}</span>")  # tooltips have no plain text format
         color = STATUS_COLORS.get(kind)
         style = f"color: {color};" if color else ""
         if kind == "error":
