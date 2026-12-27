@@ -15,6 +15,7 @@ from lssm import services
 from lssm.config import parse_args
 from lssm.prefs import PrefsStore, load_prefs
 from lssm.uicommon import SHORTCUTS
+from lssm.windowlogic import service_buttons
 
 try:
     from lssm.gtk.app import ACCELS, APP_ACTIONS
@@ -120,6 +121,20 @@ class MainWindowTests(unittest.TestCase):
             self.press(Gdk.KEY_s)
             self.press(Gdk.KEY_a)
         edit.assert_called_once_with(None)
+
+    def test_the_context_menu_uses_the_button_rules(self) -> None:
+        window = self.window
+        info = window.services.get("ssh")
+        with mock.patch("lssm.gtk.window._popover_at") as popover:
+            window._popup_context_menu(window.svc_view, 0, 0)
+        menu, labels = popover.call_args.args[0], {}
+        for i in range(menu.get_n_items()):
+            section = menu.get_item_link(i, Gio.MENU_LINK_SECTION)
+            for j in range(section.get_n_items()):
+                action = section.get_item_attribute_value(j, "action", None).get_string()
+                labels[action] = section.get_item_attribute_value(j, "label", None).get_string()
+        for action, (text, _icon) in service_buttons(info, True).items():
+            self.assertEqual(labels[f"win.{action}"], text)
 
     def test_closing_saves_the_size_and_logs_an_unfinished_action(self) -> None:
         self.window._run_in_thread = lambda work, done: None  # systemctl does not return

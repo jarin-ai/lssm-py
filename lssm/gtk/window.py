@@ -19,7 +19,7 @@ from ..services import unit_suffix  # noqa: E402
 from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, UNIT_COLORS,  # noqa: E402
                         active_color, audit_note, metric_texts, plain_key_action,
                         scripts_empty_text, services_empty_text)
-from ..windowlogic import MainWindowLogic  # noqa: E402
+from ..windowlogic import MainWindowLogic, service_buttons  # noqa: E402
 from . import dialogs  # noqa: E402
 from .listview import CellUpdate, ListRow, ListView, text_cell  # noqa: E402
 
@@ -840,18 +840,19 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
             name = self.selected_service()
             if name is None:
                 return
-            info = self.services.get(name)
+            text = {key: label for key, (label, _icon) in
+                    service_buttons(self.services.get(name), self.services.is_pinned(name)).items()}
             life = Gio.Menu()
-            life.append("Stop" if info.is_active else "Start", "win.svc-toggle-active")
+            life.append(text["svc-toggle-active"], "win.svc-toggle-active")
             life.append("Restart", "win.svc-restart")
-            life.append("Disable" if info.is_enabled else "Enable", "win.svc-toggle-enabled")
+            life.append(text["svc-toggle-enabled"], "win.svc-toggle-enabled")
             menu.append_section(None, life)
             insp = Gio.Menu()
             insp.append("Show Status", "win.svc-status")
             insp.append("Show Logs", "win.svc-logs")
             menu.append_section(None, insp)
             pin = Gio.Menu()
-            pin.append("Unpin" if self.services.is_pinned(name) else "Pin to Top", "win.svc-pin")
+            pin.append(text["svc-pin"], "win.svc-pin")
             menu.append_section(None, pin)
         else:
             if self.selected_script() is not None:
