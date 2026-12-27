@@ -55,6 +55,20 @@ class ConfigTests(TmpDirTest):
         p = resolve_paths(config=str(self.tmp / "svc.conf"))
         self.assertEqual(p.scripts_config_file, self.tmp / "scripts.conf")
 
+    def test_home_of_the_user_who_runs_the_app(self) -> None:
+        homes = {"me": "/home/me", 1000: "/home/me", 0: "/root"}
+        find = lambda user: mock.Mock(pw_dir=homes[user])  # noqa: E731
+
+        def home(uid: int, **env: str) -> str:
+            with mock.patch("os.getuid", return_value=uid), mock.patch.dict(os.environ, env, clear=True), \
+                    mock.patch("pwd.getpwnam", find), mock.patch("pwd.getpwuid", find):
+                return str(resolve_paths().real_home)
+
+        self.assertEqual(home(1000, USER="me"), "/home/me")
+        self.assertEqual(home(0, SUDO_USER="me", USER="root"), "/home/me")
+        self.assertEqual(home(0, USER="me"), "/root")  # "su" keeps USER
+        self.assertEqual(home(0, SUDO_USER="gone", HOME="/fallback"), "/fallback")
+
     def test_relative_paths_become_absolute(self) -> None:
         here = Path.cwd()
         p = resolve_paths(config="a.conf", log="a.log", scripts="s.conf")

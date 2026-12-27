@@ -49,18 +49,12 @@ class Options:
 
 def _real_home() -> Path:
     """Home directory of the invoking user (honours ``sudo``)."""
-    user = os.environ.get("SUDO_USER") or os.environ.get("USER") or ""
-    if not user:
-        try:
-            user = pwd.getpwuid(os.getuid()).pw_name
-        except KeyError:
-            user = ""
-    home = ""
-    if user:
-        try:
-            home = pwd.getpwnam(user).pw_dir
-        except KeyError:
-            home = ""
+    # Not $USER: "su" to root keeps it, and root's files would end up in that user's home.
+    user = os.environ.get("SUDO_USER")
+    try:
+        home = (pwd.getpwnam(user) if user else pwd.getpwuid(os.getuid())).pw_dir
+    except KeyError:
+        home = ""
     return Path(home or os.path.expanduser("~"))
 
 
