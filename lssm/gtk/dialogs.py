@@ -28,6 +28,7 @@ except (ValueError, ImportError):
     Vte = None
     HAVE_VTE = False
 
+from ..prefs import JOURNAL_LINES_RANGE  # noqa: E402
 from ..runlogic import ScriptRunLogic  # noqa: E402
 from ..scripts import (ElevationError, Script, ScriptStore, invalid_entry_reason,  # noqa: E402
                        invalid_path_reason, normalize_path)
@@ -165,7 +166,7 @@ class TextViewerDialog:
             self.follow_btn.connect("toggled", self._on_follow_toggled)
             header.pack_end(self.follow_btn)
 
-            self.lines_spin = Gtk.SpinButton.new_with_range(10, 100000, 10)
+            self.lines_spin = Gtk.SpinButton.new_with_range(*JOURNAL_LINES_RANGE, 10)
             self.lines_spin.set_value(default_lines)
             self.lines_spin.set_tooltip_text("Number of journal lines to show")
             self.lines_spin.connect("value-changed", self._on_lines_changed)

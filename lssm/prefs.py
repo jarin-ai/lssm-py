@@ -22,7 +22,7 @@ THEME_LIGHT = "light"
 THEME_DARK = "dark"
 THEMES = (THEME_SYSTEM, THEME_LIGHT, THEME_DARK)
 
-JOURNAL_LINES_RANGE = (10, 100000)
+JOURNAL_LINES_RANGE = (10, 10000)  # Follow reloads and highlights them all every 2 seconds
 WINDOW_SIZE_RANGE = (320, 16384)
 
 _TRUE = {"1", "true", "yes", "on"}

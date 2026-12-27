@@ -11,7 +11,7 @@ from unittest import mock
 
 from lssm import services
 from lssm.config import parse_args
-from lssm.prefs import PrefsStore
+from lssm.prefs import JOURNAL_LINES_RANGE, PrefsStore
 from lssm.scripts import ElevationError, Script
 from lssm.uicommon import TERMINATED_NOTE
 
@@ -155,6 +155,14 @@ class MainWindowTests(QtTest):
         window.show()
         self.wait(lambda: window._refresher.loaded)
         return window
+
+    def test_journal_viewer_uses_the_limits_of_the_setting(self) -> None:
+        window = self.open_window()
+        viewer = dialogs.TextViewerDialog(window, "t", "s", lambda n: "", with_lines=True)
+        self.wait(lambda: not viewer._loading)
+        spin = viewer.lines_spin
+        self.assertEqual((spin.minimum(), spin.maximum()), JOURNAL_LINES_RANGE)
+        self.assertEqual(spin.maximum(), 10000)  # reloaded every 2 s by Follow
 
     def test_closing_logs_an_unfinished_action(self) -> None:
         window = self.open_window()

@@ -13,6 +13,7 @@ import threading
 from pathlib import Path
 from typing import Callable
 
+from ..prefs import JOURNAL_LINES_RANGE
 from ..runlogic import ScriptRunLogic
 from ..scripts import Script, ScriptStore, invalid_entry_reason, normalize_path
 from ..termtext import TerminalText
@@ -183,7 +184,7 @@ class TextViewerDialog(QtWidgets.QDialog):
         self.follow_timer.timeout.connect(self.reload)
         if with_lines:
             self.lines_spin = QtWidgets.QSpinBox()
-            self.lines_spin.setRange(10, 100000)
+            self.lines_spin.setRange(*JOURNAL_LINES_RANGE)
             self.lines_spin.setSingleStep(10)
             self.lines_spin.setValue(default_lines)
             self.lines_spin.setToolTip("Number of journal lines to show")
