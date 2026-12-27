@@ -1228,6 +1228,7 @@ class WindowLogicTests(TmpDirTest):
     def test_clear_config(self) -> None:
         win = self.win
         win.paths.config_file.write_text("cron\n")
+        win.services.load_pinned()
         win.audit.log("x", "y", "z")
         win.answer = False
         win.on_clear_config()
@@ -1239,11 +1240,10 @@ class WindowLogicTests(TmpDirTest):
         win.answer = True
         win.on_clear_config()
         self.assertFalse(win.paths.config_file.exists())
-        self.assertEqual(win.statuses[-1], ("Re-initializing defaults…", "info"))
-        kwargs = win._refresher.request.call_args
-        self.assertTrue(kwargs.args[0])  # the unit list is reloaded
-        kwargs.args[1]()  # the refresh finished
+        self.assertEqual(win.services.pinned, [])
+        self.assertIn("populate_services", win.calls)
         self.assertEqual(win.statuses[-1], ("Config and log files deleted. Defaults re-initialized.", "success"))
+        self.assertEqual(len(self.log_lines()), 1)  # the old entries are gone
         self.assertIn('ACTION="CLEAR"', self.log_lines()[-1])
 
     def test_clear_config_reports_what_could_not_be_deleted(self) -> None:
@@ -1252,7 +1252,6 @@ class WindowLogicTests(TmpDirTest):
         win.scripts.config_file.write_text("a=/a.sh\n")
         win.on_clear_config()
         self.assertFalse(win.scripts.config_file.exists())  # the others are still deleted
-        win._refresher.request.call_args.args[1]()  # the refresh finished
         text, kind = win.statuses[-1]
         self.assertEqual(kind, "error")
         self.assertIn(str(win.paths.config_file), text)

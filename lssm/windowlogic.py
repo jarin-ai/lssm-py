@@ -235,19 +235,16 @@ class MainWindowLogic:
                 delete()
             except OSError as exc:
                 errors.append(str(exc))
+        self.services.load_pinned()
+        self._populate_services()
         self.scripts.load()
         self._populate_scripts()
-        self.set_status("Re-initializing defaults…", busy=True)
-
-        def after() -> None:
-            if errors:
-                self.audit.log("CLEAR", "CONFIG_AND_LOGS", "FAILURE", "; ".join(errors))
-                self.set_status(f"Error: not everything was deleted: {'; '.join(errors)}", "error")
-                return
-            self.audit.log("CLEAR", "CONFIG_AND_LOGS", "SUCCESS", "Deleted config and logs, reset to defaults")
-            self.set_status("Config and log files deleted. Defaults re-initialized.", "success")
-
-        self.refresh_services(reload_units=True, then=after)
+        if errors:
+            self.audit.log("CLEAR", "CONFIG_AND_LOGS", "FAILURE", "; ".join(errors))
+            self.set_status(f"Error: not everything was deleted: {'; '.join(errors)}", "error")
+            return
+        self.audit.log("CLEAR", "CONFIG_AND_LOGS", "SUCCESS", "Deleted config and logs, reset to defaults")
+        self.set_status("Config and log files deleted. Defaults re-initialized.", "success")
 
     def confirm_close(self, on_confirmed: Callable[[], None], restarting: bool = False) -> None:
         """Before quitting: confirm, terminate and log any running scripts, then call ``on_confirmed``.
