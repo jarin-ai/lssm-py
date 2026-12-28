@@ -279,8 +279,6 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         ]
         col("Description", text_cell(min_width=200), self._cell_desc, expand=True)
 
-        scrolled = Gtk.ScrolledWindow(hexpand=True, vexpand=True, child=view.widget)
-
         # Empty / loading states
         self.svc_stack = Gtk.Stack(vexpand=True)
         loading = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12,
@@ -294,7 +292,7 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         empty, self.svc_empty_title, self.svc_empty_sub = _empty_state(
             "edit-find-symbolic", "", "", self.svc_empty_btn)
         self.svc_stack.add_named(loading, "loading")
-        self.svc_stack.add_named(scrolled, "list")
+        self.svc_stack.add_named(view.frame, "list")
         self.svc_stack.add_named(empty, "empty")
 
         # Details panel
@@ -369,15 +367,13 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         col("Path", text_cell(ellipsize=Pango.EllipsizeMode.MIDDLE),
             self._cell_script_path, expand=True)
 
-        scrolled = Gtk.ScrolledWindow(hexpand=True, vexpand=True, child=view.widget)
-
         add_btn = Gtk.Button(label="_Add Script…", use_underline=True, action_name="win.script-add")
         add_btn.add_css_class("suggested-action")
         none, self.scr_empty_title, self.scr_empty_sub = _empty_state(
             "utilities-terminal-symbolic", "", "", add_btn)
         self.scr_empty_btn = add_btn
         self.scr_stack = Gtk.Stack(vexpand=True)
-        self.scr_stack.add_named(scrolled, "list")
+        self.scr_stack.add_named(view.frame, "list")
         self.scr_stack.add_named(none, "empty")
 
         self.s_details = Gtk.Label(xalign=0, selectable=True, ellipsize=Pango.EllipsizeMode.MIDDLE,

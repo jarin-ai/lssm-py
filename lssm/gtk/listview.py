@@ -54,6 +54,9 @@ class ListView:
         self.store = Gio.ListStore.new(ListRow)
         self.selection = Gtk.SingleSelection(model=self.store, autoselect=False, can_unselect=True)
         self.widget = Gtk.ColumnView(model=self.selection, reorderable=False)
+        # Holds the scrolled list and its context menu; the window adds this one.
+        self.frame = Gtk.Box()
+        self.frame.append(Gtk.ScrolledWindow(hexpand=True, vexpand=True, child=self.widget))
         # Bound cells, each with the function that re-fills it.
         self._cells: dict[Gtk.ListItem, Callable[[Gtk.ListItem], None]] = {}
         self._popover: Gtk.PopoverMenu | None = None
@@ -196,9 +199,10 @@ class ListView:
     # -- context menu -------------------------------------------------------
     def show_menu(self, menu: Gio.MenuModel, x: float, y: float) -> None:
         """Show ``menu`` as a context menu at (x, y) in the widget's coordinates."""
-        # The popover belongs to the widget's parent: a Gtk.ColumnView cannot
-        # host popover children (GTK reports a CSS node assertion).
-        parent = self.widget.get_parent()
+        # The popover belongs to the frame: a Gtk.ColumnView cannot host popover
+        # children (GTK reports a CSS node assertion), and a Gtk.ScrolledWindow does
+        # not resize them when the menu adds its separators, which cuts off the end.
+        parent = self.frame
         if hasattr(self.widget, "compute_point"):  # GTK >= 4.12
             from gi.repository import Graphene
             ok, point = self.widget.compute_point(parent, Graphene.Point().init(x, y))

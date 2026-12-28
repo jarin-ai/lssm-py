@@ -152,7 +152,7 @@ class MainWindowTests(unittest.TestCase):
         # GTK can crash when a menu goes while the mouse was last seen inside it.
         view = self.window.svc_view
         view.show_menu(Gio.Menu(), 5, 5)
-        popover = view.widget.get_parent().get_last_child()
+        popover = view.frame.get_last_child()
         self.assertIsInstance(popover, Gtk.PopoverMenu)
         self.window.set_focus(None)
         popover.emit("closed")
@@ -161,10 +161,17 @@ class MainWindowTests(unittest.TestCase):
         self.assertTrue(self.window.get_focus().is_ancestor(view.widget))  # for the Menu key
         menu = Gio.Menu()
         view.show_menu(menu, 5, 5)
-        self.assertIs(view.widget.get_parent().get_last_child(), popover)  # used again
+        self.assertIs(view.frame.get_last_child(), popover)  # used again
         self.assertIs(popover.get_menu_model(), menu)
         self.window.destroy()
         self.assertIsNone(popover.get_parent())
+
+    def test_the_context_menu_can_grow(self) -> None:
+        # Separators are added once the menu is shown.  Only a parent with a layout
+        # manager then resizes the menu; in others the last entry is cut off.
+        for view in (self.window.svc_view, self.window.scr_view):
+            view.show_menu(Gio.Menu(), 5, 5)
+            self.assertIsNotNone(view._popover.get_parent().get_layout_manager())
 
     def test_closing_saves_the_size_and_logs_an_unfinished_action(self) -> None:
         self.window._run_in_thread = lambda work, done: None  # systemctl does not return

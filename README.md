@@ -218,7 +218,7 @@ lssm/
   termtext.py       terminal output interpreter for the Qt script runner (no GUI)
   gtk/app.py        Gtk.Application: accelerators, CSS, shortcuts, about
   gtk/window.py     main window (services and scripts views)
-  gtk/listview.py   the list of both views: columns, selection, context menu position
+  gtk/listview.py   the list of both views: columns, selection, context menu
   gtk/dialogs.py    confirm, log/status viewer, script editor, script runner (VTE)
   gtk/theme.py      applies the light / dark / system theme to GTK
   qt/compat.py      picks PyQt6 or PySide6
