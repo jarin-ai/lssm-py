@@ -1726,7 +1726,7 @@ class WindowLogicTests(TmpDirTest):
 
     def test_update_actions_while_building(self) -> None:
         win = self.win
-        del win.svc_view, win.scr_view
+        win.svc_view = win.scr_view = None
         win._update_actions()  # must not ask the views
         self.assertFalse(any(win.enabled.values()))
 

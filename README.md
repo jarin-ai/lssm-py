@@ -213,6 +213,8 @@ lssm/
   refresh.py        queue for the background service queries (no GUI)
   scripts.py        scripts.conf parsing and editing (no GUI)
   windowlogic.py    main window behaviour shared by both frontends
+  scriptslogic.py   the part of it for the scripts view
+  windowhooks.py    what each main window provides for it
   runlogic.py       script run window behaviour shared by both frontends
   dialoglogic.py    log viewer and script editor behaviour shared by both frontends
   uicommon.py       colours, shortcut table, messages, log highlighting shared by both frontends

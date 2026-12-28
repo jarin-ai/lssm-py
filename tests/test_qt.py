@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import os
 import tempfile
 import time
@@ -15,6 +16,7 @@ from lssm.config import parse_args
 from lssm.prefs import JOURNAL_LINES_RANGE, PrefsStore
 from lssm.scripts import ElevationError, Script, ScriptStore
 from lssm.uicommon import SHORTCUTS, TERMINATED_NOTE
+from lssm.windowhooks import WindowHooks
 
 try:
     from lssm.qt import dialogs, theme
@@ -272,6 +274,11 @@ class MainWindowTests(QtTest):
         window._populate_services()
         window._select_service("a.timer")
         self.assertNotIn(".service", window.d_name.text())
+
+    def test_the_window_provides_everything_the_shared_logic_needs(self) -> None:
+        missing = [name for name, hook in vars(WindowHooks).items()
+                   if inspect.isfunction(hook) and getattr(MainWindow, name) is hook]
+        self.assertEqual(missing, [])
 
     def test_every_shortcut_has_an_action(self) -> None:
         window = self.open_window()

@@ -25,6 +25,8 @@ ACTIVE_COLORS = {"active": C_SUCCESS, "failed": C_ERROR}
 UNIT_COLORS = {"enabled": C_SUCCESS, "masked": C_ERROR, NOT_FOUND: C_ERROR, "static": C_WARN,
                "indirect": C_WARN}
 
+GAP = "\u00a0\u00a0"  # between parts of the details; HTML would merge normal spaces
+
 # Text colours for status messages and log highlighting.
 STATUS_COLORS = {"success": "#26a269", "warning": "#c88800", "error": "#e01b24"}
 

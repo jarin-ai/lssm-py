@@ -5,6 +5,7 @@ The windows are realized but never mapped, so nothing appears on the screen.
 
 from __future__ import annotations
 
+import inspect
 import tempfile
 import time
 import unittest
@@ -17,6 +18,7 @@ from lssm.config import parse_args
 from lssm.prefs import PrefsStore, load_prefs
 from lssm.scripts import Script, ScriptStore
 from lssm.uicommon import SHORTCUTS, TERMINATED_NOTE
+from lssm.windowhooks import WindowHooks
 from lssm.windowlogic import service_buttons
 
 try:
@@ -110,6 +112,11 @@ class MainWindowTests(GtkTest):
         self.press(Gdk.KEY_s)
         self.assertEqual(self.window.current_view, "scripts")
         self.assertFalse(self.window.act["svc-restart"].get_enabled())
+
+    def test_the_window_provides_everything_the_shared_logic_needs(self) -> None:
+        missing = [name for name, hook in vars(WindowHooks).items()
+                   if inspect.isfunction(hook) and getattr(MainWindow, name) is hook]
+        self.assertEqual(missing, [])
 
     def test_every_shortcut_has_an_action(self) -> None:
         for _title, items in SHORTCUTS:
