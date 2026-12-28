@@ -230,7 +230,8 @@ class DialogTests(GtkTest):
     def test_follow_reloads_until_the_window_is_closed(self) -> None:
         texts = iter(range(100))
         with mock.patch.object(GLib, "timeout_add_seconds", lambda _s, tick: GLib.timeout_add(10, tick)):
-            viewer = dialogs.TextViewerDialog(self.parent, "t", "s", lambda _n: str(next(texts)), with_lines=True)
+            viewer = dialogs.TextViewerDialog(self.parent, "t", "s", lambda _n: str(next(texts)), with_lines=True,
+                                              scroll_to_end=True)
             self.wait(lambda: viewer._text == "0")
             viewer.follow_btn.set_active(True)
             self.wait(lambda: viewer._text == "3")

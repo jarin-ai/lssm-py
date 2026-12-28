@@ -214,6 +214,7 @@ lssm/
   scripts.py        scripts.conf parsing and editing (no GUI)
   windowlogic.py    main window behaviour shared by both frontends
   runlogic.py       script run window behaviour shared by both frontends
+  dialoglogic.py    log viewer and script editor behaviour shared by both frontends
   uicommon.py       colours, shortcut table, messages, log highlighting shared by both frontends
   termtext.py       terminal output interpreter for the Qt script runner (no GUI)
   gtk/app.py        Gtk.Application: accelerators, CSS, shortcuts, about

@@ -13,12 +13,13 @@ import threading
 from pathlib import Path
 from typing import Callable
 
+from ..dialoglogic import ScriptEditLogic, TextViewerLogic
 from ..prefs import JOURNAL_LINES_RANGE
 from ..runlogic import ScriptRunLogic
-from ..scripts import Script, ScriptStore, invalid_entry_reason, normalize_path
+from ..scripts import Script, ScriptStore
 from ..termtext import TerminalText
-from ..uicommon import (C_SUCCESS, C_WARN, FOLLOW_SECONDS, STATUS_COLORS, classify_log_line, exit_code_from_returncode,
-                        script_edit_hints)
+from ..uicommon import (C_SUCCESS, C_WARN, FOLLOW_SECONDS, STATUS_COLORS, classify_log_line,
+                        exit_code_from_returncode)
 from .compat import QtCore, QtGui, QtWidgets, Qt, Signal, enum_value
 from .theme import icon
 
@@ -142,8 +143,10 @@ class LogHighlighter(QtGui.QSyntaxHighlighter):
             self.setFormat(0, len(text), self.formats[tag])
 
 
-class TextViewerDialog(QtWidgets.QDialog):
+class TextViewerDialog(TextViewerLogic, QtWidgets.QDialog):
     """Read-only monospace viewer with reload, optional line count and follow mode."""
+
+    _run_in_thread = staticmethod(run_in_thread)
 
     def __init__(self, parent: QtWidgets.QWidget, title: str, subtitle: str,
                  loader: Callable[[int], str], with_lines: bool = False,
@@ -153,13 +156,7 @@ class TextViewerDialog(QtWidgets.QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setWindowTitle(title)
         self.resize(960, 620)
-        self.loader = loader
-        self.on_lines_changed = on_lines_changed
-        self.scroll_to_end = scroll_to_end
-        self._loading = False
-        self._reload_pending = False
-        self._closed = False
-        self._text: str | None = None  # what is shown
+        self._init_viewer(loader, scroll_to_end, on_lines_changed)
 
         reload_btn = QtWidgets.QToolButton()
         reload_btn.setIcon(icon("view-refresh", SP.SP_BrowserReload))
@@ -219,42 +216,23 @@ class TextViewerDialog(QtWidgets.QDialog):
         self.show()
         self.reload()
 
+    # -- hooks of TextViewerLogic -------------------------------------------
     def _lines(self) -> int:
         return self.lines_spin.value() if self.lines_spin is not None else 0
 
-    def _on_lines_changed(self, *_a) -> None:
-        if self.on_lines_changed is not None:
-            self.on_lines_changed(self._lines())
-        self.reload()
+    def _show_loading(self, loading: bool) -> None:
+        self.busy.setVisible(loading)
 
-    def reload(self) -> None:
-        if self._loading:
-            self._reload_pending = True  # run again with the latest settings when done
-            return
-        self._reload_pending = False
-        self._loading = True
-        self.busy.show()
-        lines = self._lines()
-        run_in_thread(lambda: self.loader(lines), self._on_loaded)
+    def _scroll_state(self) -> tuple[int, bool]:
+        bar = self.view.verticalScrollBar()
+        return bar.value(), bar.value() >= bar.maximum() - 2
 
-    def _on_loaded(self, text: object, error: BaseException | None) -> None:
-        self._loading = False
-        if self._closed:
-            return
-        self.busy.hide()
-        text = str(error) if error else (text or "(no output)")
-        if text != self._text:
-            bar = self.view.verticalScrollBar()
-            position = bar.value()
-            at_end = position >= bar.maximum() - 2
-            first, self._text = self._text is None, text
-            self.view.setPlainText(text)
-            if self.scroll_to_end and (first or at_end):
-                bar.setValue(bar.maximum())
-            else:  # a reload keeps the place the user scrolled to
-                bar.setValue(min(position, bar.maximum()))
-        if self._reload_pending:
-            self.reload()
+    def _show_text(self, text: str) -> None:
+        self.view.setPlainText(text)
+
+    def _scroll_to(self, position: int | None) -> None:
+        bar = self.view.verticalScrollBar()
+        bar.setValue(bar.maximum() if position is None else min(position, bar.maximum()))
 
     def _on_follow_toggled(self, on: bool) -> None:
         if on:
@@ -273,15 +251,15 @@ class TextViewerDialog(QtWidgets.QDialog):
 # Add / edit script
 # ---------------------------------------------------------------------------
 
-class ScriptEditDialog(QtWidgets.QDialog):
+class ScriptEditDialog(ScriptEditLogic, QtWidgets.QDialog):
     """Ask for a script name and a path. ``run()`` returns ``(name, path)`` or ``None``."""
+
+    markup_escape = staticmethod(esc)
 
     def __init__(self, parent: QtWidgets.QWidget, store: ScriptStore, home: Path,
                  script: Script | None = None) -> None:
         super().__init__(parent)
-        self.store = store
-        self.home = home
-        self.original = script
+        self._init_edit(store, home, script)
         editing = script is not None
         self.setWindowTitle("Edit Script" if editing else "Add Script")
         self.setMinimumWidth(560)
@@ -332,25 +310,19 @@ class ScriptEditDialog(QtWidgets.QDialog):
         self.path_entry.textChanged.connect(self._validate)
         self._validate()
 
-    def _values(self) -> tuple[str, str]:
-        name = self.name_entry.text().strip()
-        raw = self.path_entry.text().strip()
-        return name, normalize_path(raw, self.home) if raw else ""
+    # -- hooks of ScriptEditLogic -------------------------------------------
+    def _entered(self) -> tuple[str, str]:
+        return self.name_entry.text(), self.path_entry.text()
 
-    def _validate(self, *_a) -> None:
-        name, path = self._values()
-        ok, notes = script_edit_hints(self.store, self.original, name, path,
-                                      self.path_entry.text().strip(), esc)
+    def _show_hints(self, ok: bool, notes: list[str]) -> None:
         self.ok_btn.setEnabled(ok)
         self.hint.setText("<br>".join(notes))
         self.hint.setVisible(bool(notes))
 
     def _on_browse(self) -> None:
-        current = self._values()[1]
-        start = os.path.dirname(current) if current and os.path.isdir(os.path.dirname(current)) \
-            else str(self.home)
         filename, _filter = QtWidgets.QFileDialog.getOpenFileName(
-            self, "Select Script", start, "Shell scripts (*.sh *.bash);;All files (*)")
+            self, "Select Script", self._browse_folder() or str(self.home),
+            "Shell scripts (*.sh *.bash);;All files (*)")
         if filename:
             self.path_entry.setText(filename)
             if not self.name_entry.text().strip():
@@ -359,10 +331,7 @@ class ScriptEditDialog(QtWidgets.QDialog):
     def run(self) -> tuple[str, str] | None:
         if self.exec() != enum_value(QtWidgets.QDialog.DialogCode.Accepted):
             return None
-        name, path = self._values()
-        if name and path and invalid_entry_reason(name, path) is None:
-            return name, path
-        return None
+        return self._result()
 
 
 # ---------------------------------------------------------------------------

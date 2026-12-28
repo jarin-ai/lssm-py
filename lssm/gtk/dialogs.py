@@ -29,13 +29,13 @@ except (ValueError, ImportError):
     Vte = None
     HAVE_VTE = False
 
+from ..dialoglogic import ScriptEditLogic, TextViewerLogic  # noqa: E402
 from ..prefs import JOURNAL_LINES_RANGE  # noqa: E402
 from ..runlogic import ScriptRunLogic  # noqa: E402
-from ..scripts import (ElevationError, Script, ScriptStore, invalid_entry_reason,  # noqa: E402
-                       invalid_path_reason, normalize_path)
+from ..scripts import ElevationError, Script, ScriptStore, invalid_path_reason  # noqa: E402
 from ..toolkits import VTE, install_hint  # noqa: E402
 from ..uicommon import (FOLLOW_SECONDS, STATUS_COLORS, classify_log_line,  # noqa: E402
-                        exit_code_from_returncode, script_edit_hints)
+                        exit_code_from_returncode)
 
 
 def connect_window_closed(window: Gtk.Window, callback: Callable[[], None]) -> None:
@@ -131,21 +131,17 @@ def _iter_at_line(buffer: Gtk.TextBuffer, line: int) -> Gtk.TextIter:
 # Text viewer (journalctl / systemctl status)
 # ---------------------------------------------------------------------------
 
-class TextViewerDialog:
+class TextViewerDialog(TextViewerLogic):
     """Read-only monospace viewer with reload, optional line count and follow mode."""
+
+    _run_in_thread = staticmethod(run_in_thread)
 
     def __init__(self, parent: Gtk.Window, title: str, subtitle: str,
                  loader: Callable[[int], str], with_lines: bool = False,
                  default_lines: int = 30, scroll_to_end: bool = False,
                  on_lines_changed: Callable[[int], None] | None = None) -> None:
-        self.loader = loader
-        self.on_lines_changed = on_lines_changed
-        self.scroll_to_end = scroll_to_end
+        self._init_viewer(loader, scroll_to_end, on_lines_changed)
         self._follow_id = 0
-        self._loading = False
-        self._reload_pending = False
-        self._closed = False
-        self._text: str | None = None  # what is shown
 
         self.dialog, header, _ = _header_window(parent, title, subtitle, 960, 620)
         connect_window_closed(self.dialog, self._on_closed)
@@ -193,54 +189,35 @@ class TextViewerDialog:
         self.dialog.present()
         self.reload()
 
-    def _on_lines_changed(self, *_a) -> None:
-        if self.on_lines_changed is not None:
-            self.on_lines_changed(self._lines())
-        self.reload()
-
+    # -- hooks of TextViewerLogic -------------------------------------------
     def _lines(self) -> int:
         return int(self.lines_spin.get_value()) if self.lines_spin else 0
 
-    def reload(self) -> None:
-        if self._loading:
-            self._reload_pending = True  # run again with the latest settings when done
-            return
-        self._reload_pending = False
-        self._loading = True
-        self.spinner.start()
-        lines = self._lines()
-        run_in_thread(lambda: self.loader(lines), self._on_loaded)
+    def _show_loading(self, loading: bool) -> None:
+        self.spinner.set_spinning(loading)
 
-    def _on_loaded(self, text: object, error: BaseException | None) -> None:
-        self._loading = False
-        if self._closed:  # dialog closed meanwhile
-            return
-        self.spinner.stop()
+    def _scroll_state(self) -> tuple[float, bool]:
+        adj = self.view.get_vadjustment()
+        position = adj.get_value()
+        # Scrolling to the end stops at the end of the text, above the margin.
+        return position, position >= adj.get_upper() - adj.get_page_size() - self.view.get_bottom_margin() - 2
+
+    def _show_text(self, text: str) -> None:
         # set_text() stops at a NUL character; the highlighting offsets must match.
-        text = (str(error) if error else (text or "(no output)")).replace("\0", "\ufffd")
-        if text != self._text:
-            adj = self.view.get_vadjustment()
-            position = adj.get_value()
-            # _scroll_end stops at the end of the text, above the margin.
-            at_end = position >= adj.get_upper() - adj.get_page_size() - self.view.get_bottom_margin() - 2
-            first, self._text = self._text is None, text
-            self.buffer.set_text(text)
-            self._highlight(text)
-            if self.scroll_to_end and (first or at_end):
-                GLib.idle_add(self._scroll_end)
-            else:  # a reload keeps the place the user scrolled to (as in the Qt viewer)
-                GLib.idle_add(self._scroll_to, position)
-        if self._reload_pending:
-            self.reload()
+        text = text.replace("\0", "\ufffd")
+        self.buffer.set_text(text)
+        self._highlight(text)
 
-    def _scroll_end(self) -> bool:
-        if not self._closed:
+    def _scroll_to(self, position: float | None) -> None:
+        GLib.idle_add(self._scroll_now, position)
+
+    def _scroll_now(self, position: float | None) -> bool:
+        if self._closed:
+            pass
+        elif position is None:
             # Unlike an iter, a mark is scrolled to once the new lines are measured.
             self.view.scroll_to_mark(self._end, 0.0, False, 0.0, 1.0)
-        return False
-
-    def _scroll_to(self, position: float) -> bool:
-        if not self._closed:
+        else:
             adj = self.view.get_vadjustment()
             adj.set_value(min(position, max(0.0, adj.get_upper() - adj.get_page_size())))
         return False
@@ -298,14 +275,14 @@ class TextViewerDialog:
 # Add / edit script
 # ---------------------------------------------------------------------------
 
-class ScriptEditDialog:
+class ScriptEditDialog(ScriptEditLogic):
     """Ask for a script name and a path; ``on_done`` gets ``(name, path)`` or ``None``."""
+
+    markup_escape = staticmethod(GLib.markup_escape_text)
 
     def __init__(self, parent: Gtk.Window, store: ScriptStore, home: Path,
                  script: Script | None, on_done: Callable[[tuple[str, str] | None], None]) -> None:
-        self.store = store
-        self.home = home
-        self.original = script
+        self._init_edit(store, home, script)
         self.on_done = on_done
         self._chooser: Gtk.FileChooserNative | None = None
         self._answered = False
@@ -358,15 +335,11 @@ class ScriptEditDialog:
         self.dialog.connect("response", self._on_response)
         self.dialog.present()
 
-    def _values(self) -> tuple[str, str]:
-        name = self.name_entry.get_text().strip()
-        raw = self.path_entry.get_text().strip()
-        return name, normalize_path(raw, self.home) if raw else ""
+    # -- hooks of ScriptEditLogic -------------------------------------------
+    def _entered(self) -> tuple[str, str]:
+        return self.name_entry.get_text(), self.path_entry.get_text()
 
-    def _validate(self, *_a) -> None:
-        name, path = self._values()
-        ok, notes = script_edit_hints(self.store, self.original, name, path,
-                                      self.path_entry.get_text().strip(), GLib.markup_escape_text)
+    def _show_hints(self, ok: bool, notes: list[str]) -> None:
         self.ok_btn.set_sensitive(ok)
         self.hint.set_markup("\n".join(notes))
         self.hint.set_visible(bool(notes))
@@ -385,10 +358,10 @@ class ScriptEditDialog:
         all_filter.set_name("All files")
         all_filter.add_pattern("*")
         chooser.add_filter(all_filter)
-        current = self._values()[1]
-        if current and os.path.isdir(os.path.dirname(current)):
+        folder = self._browse_folder()
+        if folder is not None:
             try:
-                chooser.set_current_folder(Gio.File.new_for_path(os.path.dirname(current)))
+                chooser.set_current_folder(Gio.File.new_for_path(folder))
             except GLib.Error:
                 pass
         chooser.connect("response", self._on_browse_response)
@@ -413,11 +386,7 @@ class ScriptEditDialog:
         if self._answered:
             return
         self._answered = True
-        result = None
-        if response == Gtk.ResponseType.OK:
-            name, path = self._values()
-            if name and path and invalid_entry_reason(name, path) is None:
-                result = (name, path)
+        result = self._result() if response == Gtk.ResponseType.OK else None
         dialog.destroy()
         self.on_done(result)
 

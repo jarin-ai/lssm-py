@@ -18,6 +18,7 @@ from lssm import __main__ as entry
 from lssm import fsutil, prefs, scripts, services, toolkits
 from lssm.audit import AuditLog
 from lssm.config import build_parser, parse_args, resolve_paths
+from lssm.dialoglogic import ScriptEditLogic, TextViewerLogic
 from lssm.refresh import ServiceRefresher
 from lssm.runlogic import ScriptRunLogic
 from lssm.scripts import (ElevationError, Script, ScriptStore, build_run_argv, invalid_entry_reason,
@@ -762,6 +763,118 @@ class StopTests(unittest.TestCase):
             with mock.patch("os.execv"):
                 entry._restart([])
         self.assertEqual(proc.wait(timeout=1), -signal.SIGKILL)
+
+
+class FakeViewer(TextViewerLogic):
+    """A log viewer without widgets; ``threads`` holds the loads that have not finished."""
+
+    def __init__(self, scroll_to_end: bool = True) -> None:
+        self.threads: list = []
+        self.shown: list = []
+        self.lines, self.state = 30, (5, False)  # (scroll position, at the end)
+        self._init_viewer(lambda n: f"{n} lines", scroll_to_end, None)
+
+    def _run_in_thread(self, work, done) -> None:
+        self.threads.append((work, done))
+
+    def finish(self, text: str | None = None, error: Exception | None = None) -> None:
+        work, done = self.threads.pop(0)
+        done(work() if text is None else text, error)
+
+    def _lines(self) -> int:
+        return self.lines
+
+    def _show_loading(self, loading: bool) -> None:
+        self.loading_shown = loading
+
+    def _scroll_state(self):
+        return self.state
+
+    def _show_text(self, text: str) -> None:
+        self.shown.append(text)
+
+    def _scroll_to(self, position) -> None:
+        self.shown.append(position)
+
+
+class ViewerLogicTests(unittest.TestCase):
+    def test_a_reload_while_loading_runs_once_afterwards(self) -> None:
+        viewer = FakeViewer()
+        viewer.reload()
+        viewer.lines = 50
+        viewer.reload()
+        viewer.reload()
+        self.assertEqual((len(viewer.threads), viewer.loading_shown), (1, True))
+        viewer.finish("a")
+        self.assertEqual(len(viewer.threads), 1)
+        viewer.finish()
+        self.assertEqual((viewer.shown[-2], viewer.threads, viewer.loading_shown), ("50 lines", [], False))
+
+    def test_scroll_position(self) -> None:
+        viewer = FakeViewer()
+        for text, at_end, position in (("a", False, None),  # the first text: to the end
+                                       ("b", False, 5), ("c", True, None)):
+            viewer.state = (5, at_end)
+            viewer.reload()
+            viewer.finish(text)
+            self.assertEqual(viewer.shown, [text, position])
+            viewer.shown.clear()
+        viewer.reload()
+        viewer.finish("c")
+        self.assertEqual(viewer.shown, [])  # the same text is not set again
+        viewer = FakeViewer(scroll_to_end=False)
+        viewer.reload()
+        viewer.finish("a")
+        self.assertEqual(viewer.shown, ["a", 5])
+
+    def test_errors_empty_output_and_closing(self) -> None:
+        viewer = FakeViewer()
+        viewer.reload()
+        viewer.finish("")
+        viewer.reload()
+        viewer.finish("", OSError("boom"))
+        self.assertEqual(viewer.shown[::2], ["(no output)", "boom"])
+        viewer.reload()
+        viewer.reload()
+        viewer._closed = True
+        viewer.finish("late")
+        self.assertNotIn("late", viewer.shown)
+        self.assertEqual(viewer.threads, [])
+
+
+class FakeEditor(ScriptEditLogic):
+    markup_escape = staticmethod(html.escape)
+
+    def __init__(self, store: ScriptStore, script: Script | None) -> None:
+        self.texts = ("", "")
+        self._init_edit(store, store.home, script)
+
+    def _entered(self) -> tuple[str, str]:
+        return self.texts
+
+    def _show_hints(self, ok: bool, notes: list[str]) -> None:
+        self.ok, self.notes = ok, notes
+
+
+class EditorLogicTests(TmpDirTest):
+    def test_result_and_hints(self) -> None:
+        editor = FakeEditor(ScriptStore(self.tmp / "s.conf", self.audit, Path("/home/me")), None)
+        for texts, result, note in ((("", ""), None, ""), (("a", ""), None, ""),
+                                    (("a=b", "/x.sh"), None, "must not contain"),
+                                    ((" a ", " ~/x.sh "), ("a", "/home/me/x.sh"), "/home/me/x.sh")):
+            with self.subTest(texts=texts):
+                editor.texts = texts
+                editor._validate()
+                self.assertEqual((editor._result(), editor.ok), (result, result is not None))
+                self.assertIn(note, "".join(editor.notes))
+
+    def test_folder_to_browse(self) -> None:
+        editor = FakeEditor(ScriptStore(self.tmp / "s.conf", self.audit, self.tmp), None)
+        self.assertIsNone(editor._browse_folder())
+        editor.texts = ("", str(self.tmp / "x.sh"))
+        self.assertEqual(editor._browse_folder(), str(self.tmp.resolve()))
+        editor.texts = ("", "/no/such/x.sh")
+        self.assertIsNone(editor._browse_folder())
 
 
 class RunArgvTests(unittest.TestCase):
