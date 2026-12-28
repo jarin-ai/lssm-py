@@ -17,7 +17,7 @@ from ..prefs import JOURNAL_LINES_RANGE
 from ..runlogic import ScriptRunLogic
 from ..scripts import Script, ScriptStore, invalid_entry_reason, normalize_path
 from ..termtext import TerminalText
-from ..uicommon import (FOLLOW_SECONDS, STATUS_COLORS, classify_log_line, exit_code_from_returncode,
+from ..uicommon import (C_SUCCESS, C_WARN, FOLLOW_SECONDS, STATUS_COLORS, classify_log_line, exit_code_from_returncode,
                         script_edit_hints)
 from .compat import QtCore, QtGui, QtWidgets, Qt, Signal, enum_value
 from .theme import icon
@@ -642,7 +642,7 @@ class PtyTerminal(QtWidgets.QPlainTextEdit):
 
 _BANNER_STYLES = {
     "info": ("#1c71d8", "#ffffff"),
-    "warning": ("#e5a50a", "#000000"),
+    "warning": (C_WARN, "#000000"),
     "error": ("#c01c28", "#ffffff"),
 }
 
@@ -668,7 +668,7 @@ class ScriptRunDialog(ScriptRunLogic, QtWidgets.QDialog):
         self.again_btn.setAutoDefault(False)
         self.again_btn.clicked.connect(self.start)
         self.running_lbl = QtWidgets.QLabel()
-        self.running_lbl.setStyleSheet("color: #2ec27e; font-weight: bold")
+        self.running_lbl.setStyleSheet(f"color: {C_SUCCESS}; font-weight: bold")
         self.path_lbl = QtWidgets.QLabel()
         self.path_lbl.setTextFormat(Qt.TextFormat.PlainText)
         self.path_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)

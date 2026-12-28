@@ -114,7 +114,7 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
                  notice: str | None = None) -> None:
         super().__init__(application=app, title=APP_NAME)
         self._init_logic(options, settings)
-        self._destroyed = False
+        self._closed = False
         self._auto_refresh_id = 0
         self._close_confirmed = False
 
@@ -796,7 +796,7 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         dialogs.confirm(self, title, body, accept_label, on_accept, on_cancel)
 
     def _is_closed(self) -> bool:
-        return self._destroyed
+        return self._closed
 
     def _refresh_service_rows(self) -> None:
         self.svc_view.refresh()
@@ -899,7 +899,7 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
             self._focus_current_list()
 
     def _on_closed(self) -> None:
-        self._destroyed = True  # results of a refresh still running are dropped
+        self._closed = True  # results of a refresh still running are dropped
         self._log_unfinished_actions()
         self._save_geometry()
         if self._auto_refresh_id:

@@ -272,7 +272,7 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         self.setWindowTitle(APP_NAME)
         self._init_logic(options, settings)
         self.theme = theme
-        self._closing = False
+        self._closed = False
         self._restarting = False  # set by restart_app while its close() runs
         self._shortcuts_dlg: QtWidgets.QDialog | None = None
         self._dim_labels: list[tuple[QtWidgets.QLabel, float]] = []
@@ -1024,7 +1024,7 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         dialogs.confirm(self, title, body, accept_label, on_accept, on_cancel)
 
     def _is_closed(self) -> bool:
-        return self._closing
+        return self._closed
 
     def _refresh_service_rows(self) -> None:
         self.svc_model.refresh()
@@ -1093,7 +1093,7 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
             return
         if restarting:
             request_restart()
-        self._closing = True
+        self._closed = True
         self._log_unfinished_actions()
         self._save_geometry()
         self.auto_timer.stop()

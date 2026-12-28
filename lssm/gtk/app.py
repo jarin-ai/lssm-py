@@ -14,7 +14,7 @@ from .. import APP_ID, APP_NAME, __version__  # noqa: E402
 from ..config import Options  # noqa: E402
 from ..prefs import THEMES, PrefsStore  # noqa: E402
 from ..toolkits import TOOLKIT_GTK, TOOLKITS, is_available, request_restart  # noqa: E402
-from ..uicommon import SHORTCUTS, STATUS_COLORS, accelerators, toolkit_change_message  # noqa: E402
+from ..uicommon import C_SUCCESS, SHORTCUTS, STATUS_COLORS, accelerators, toolkit_change_message  # noqa: E402
 from .dialogs import connect_window_closed  # noqa: E402
 from .theme import ThemeManager  # noqa: E402
 from .window import MainWindow  # noqa: E402
@@ -28,7 +28,7 @@ CSS = (f"""
 .status-error {{ color: {STATUS_COLORS["error"]}; font-weight: bold; }}
 .empty-title {{ font-size: 1.5em; font-weight: bold; }}
 .empty-state {{ margin: 24px; }}
-.running-indicator {{ color: #2ec27e; font-weight: bold; }}
+.running-indicator {{ color: {C_SUCCESS}; font-weight: bold; }}
 """)
 
 APP_ACTIONS = ("quit", "shortcuts")  # the others with a shortcut are window actions
