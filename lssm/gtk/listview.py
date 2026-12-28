@@ -56,9 +56,12 @@ class ListView:
         self.widget = Gtk.ColumnView(model=self.selection, reorderable=False)
         # Bound cells, each with the function that re-fills it.
         self._cells: dict[Gtk.ListItem, Callable[[Gtk.ListItem], None]] = {}
+        self._popover: Gtk.PopoverMenu | None = None
 
         click = Gtk.GestureClick(button=Gdk.BUTTON_SECONDARY)
-        click.connect("pressed", self._on_right_click)
+        # Not on "pressed": the release would go to the open menu, and GTK warns
+        # about a release without a press ("Broken accounting of active state").
+        click.connect("released", self._on_right_click)
         self.widget.add_controller(click)
         keys = Gtk.ShortcutController()
         keys.add_shortcut(Gtk.Shortcut.new(
@@ -191,6 +194,33 @@ class ListView:
         return None
 
     # -- context menu -------------------------------------------------------
+    def show_menu(self, menu: Gio.MenuModel, x: float, y: float) -> None:
+        """Show ``menu`` as a context menu at (x, y) in the widget's coordinates."""
+        # The popover belongs to the widget's parent: a Gtk.ColumnView cannot
+        # host popover children (GTK reports a CSS node assertion).
+        parent = self.widget.get_parent()
+        if hasattr(self.widget, "compute_point"):  # GTK >= 4.12
+            from gi.repository import Graphene
+            ok, point = self.widget.compute_point(parent, Graphene.Point().init(x, y))
+            if ok:
+                x, y = point.x, point.y
+        else:
+            x, y = self.widget.translate_coordinates(parent, x, y) or (x, y)
+        if self._popover is None:
+            # One popover, kept until the window closes: until the mouse moves,
+            # GTK takes it to be inside a closed menu, and crashes if that is gone.
+            self._popover = popover = Gtk.PopoverMenu.new_from_model(None)
+            popover.set_parent(parent)
+            popover.set_has_arrow(False)
+            popover.set_halign(Gtk.Align.START)
+            popover.connect("closed", lambda *_: self.widget.grab_focus())
+            parent.connect("unrealize", lambda *_: popover.unparent())
+        self._popover.set_menu_model(menu)
+        rect = Gdk.Rectangle()
+        rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
+        self._popover.set_pointing_to(rect)
+        self._popover.popup()
+
     def _on_right_click(self, gesture: Gtk.GestureClick, _n: int, x: float, y: float) -> None:
         gesture.set_state(Gtk.EventSequenceState.CLAIMED)
         position = self._row_at(x, y)

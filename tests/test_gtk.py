@@ -19,6 +19,7 @@ from lssm.windowlogic import service_buttons
 
 try:
     from lssm.gtk.app import ACCELS, APP_ACTIONS
+    from lssm.gtk.listview import ListView
     from lssm.gtk.window import Gdk, Gio, GLib, Gtk, MainWindow
 except (ImportError, ValueError):
     Gtk = None
@@ -125,9 +126,9 @@ class MainWindowTests(unittest.TestCase):
     def test_the_context_menu_uses_the_button_rules(self) -> None:
         window = self.window
         info = window.services.get("ssh")
-        with mock.patch("lssm.gtk.window._popover_at") as popover:
+        with mock.patch.object(ListView, "show_menu") as show_menu:
             window._popup_context_menu(window.svc_view, 0, 0)
-        menu, labels = popover.call_args.args[0], {}
+        menu, labels = show_menu.call_args.args[0], {}
         for i in range(menu.get_n_items()):
             section = menu.get_item_link(i, Gio.MENU_LINK_SECTION)
             for j in range(section.get_n_items()):
@@ -135,6 +136,35 @@ class MainWindowTests(unittest.TestCase):
                 labels[action] = section.get_item_attribute_value(j, "label", None).get_string()
         for action, (text, _icon) in service_buttons(info, True).items():
             self.assertEqual(labels[f"win.{action}"], text)
+
+    def test_right_click_opens_the_menu_on_release(self) -> None:
+        # A menu opened on the press gets a release without a press, and GTK warns about it.
+        controllers = self.window.svc_view.widget.observe_controllers()
+        click = next(c for c in controllers
+                     if isinstance(c, Gtk.GestureClick) and c.get_button() == Gdk.BUTTON_SECONDARY)
+        with mock.patch.object(ListView, "show_menu") as show_menu:
+            click.emit("pressed", 1, 5, 5)
+            show_menu.assert_not_called()
+            click.emit("released", 1, 5, 5)
+            show_menu.assert_called_once()
+
+    def test_a_closed_menu_stays_until_the_window_closes(self) -> None:
+        # GTK can crash when a menu goes while the mouse was last seen inside it.
+        view = self.window.svc_view
+        view.show_menu(Gio.Menu(), 5, 5)
+        popover = view.widget.get_parent().get_last_child()
+        self.assertIsInstance(popover, Gtk.PopoverMenu)
+        self.window.set_focus(None)
+        popover.emit("closed")
+        self.select(0)  # runs what waits for the main loop
+        self.assertIsNotNone(popover.get_parent())
+        self.assertTrue(self.window.get_focus().is_ancestor(view.widget))  # for the Menu key
+        menu = Gio.Menu()
+        view.show_menu(menu, 5, 5)
+        self.assertIs(view.widget.get_parent().get_last_child(), popover)  # used again
+        self.assertIs(popover.get_menu_model(), menu)
+        self.window.destroy()
+        self.assertIsNone(popover.get_parent())
 
     def test_closing_saves_the_size_and_logs_an_unfinished_action(self) -> None:
         self.window._run_in_thread = lambda work, done: None  # systemctl does not return

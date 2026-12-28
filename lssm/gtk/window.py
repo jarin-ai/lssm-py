@@ -63,33 +63,6 @@ def _empty_state(icon: str, title: str, subtitle: str,
     return box, title_lbl, sub_lbl
 
 
-def _popover_at(menu: Gio.MenuModel, widget: Gtk.Widget, x: float, y: float) -> Gtk.PopoverMenu:
-    """Show ``menu`` as a context menu at (x, y) in ``widget``'s coordinates.
-
-    The popover is attached to the widget's parent: list widgets such as
-    Gtk.ColumnView cannot host popover children (GTK reports a CSS node assertion).
-    """
-    parent = widget.get_parent()
-    if hasattr(widget, "compute_point"):  # GTK >= 4.12
-        from gi.repository import Graphene
-        ok, point = widget.compute_point(parent, Graphene.Point().init(x, y))
-        if ok:
-            x, y = point.x, point.y
-    else:
-        x, y = widget.translate_coordinates(parent, x, y) or (x, y)
-    popover = Gtk.PopoverMenu.new_from_model(menu)
-    popover.set_parent(parent)
-    popover.set_has_arrow(False)
-    popover.set_halign(Gtk.Align.START)
-    rect = Gdk.Rectangle()
-    rect.x, rect.y, rect.width, rect.height = int(x), int(y), 1, 1
-    popover.set_pointing_to(rect)
-    # Unparent later: the chosen menu item activates its action after "closed".
-    popover.connect("closed", lambda p: GLib.idle_add(p.unparent))
-    popover.popup()
-    return popover
-
-
 def _set_label_markup(label: Gtk.Label, markup: str) -> None:
     """Set markup on a selectable label without the previous text's formatting.
 
@@ -866,7 +839,7 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
             more.append("Add Script…", "win.script-add")
             menu.append_section(None, more)
 
-        _popover_at(menu, view.widget, x, y)
+        view.show_menu(menu, x, y)
 
     # ------------------------------------------------------------------
     # Keyboard: single-letter shortcuts from the TUI (when not typing)
