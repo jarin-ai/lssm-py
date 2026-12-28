@@ -309,7 +309,7 @@ class MainWindowTests(QtTest):
         window = self.open_window()
         window.set_status("Script 'a <b>x</b>' finished")
         self.assertEqual(window.status_label.toolTip(), "<span>Script 'a &lt;b&gt;x&lt;/b&gt;' finished</span>")
-        for label in (window.status_label, window.scr_empty_sub):
+        for label in (window.status_label, window._pages["scripts"][3]):
             self.assertEqual(label.textFormat(), Qt.TextFormat.PlainText)
 
     def test_closing_logs_an_unfinished_action(self) -> None:

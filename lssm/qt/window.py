@@ -13,8 +13,7 @@ from ..services import unit_suffix
 from ..toolkits import TOOLKIT_QT, TOOLKITS, is_available, label, request_restart
 from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, SHORTCUTS, STATUS_COLORS,
                         UNIT_COLORS, accel_label, accelerators, active_color, audit_note, metric_texts,
-                        plain_key_action, plain_keys,
-                        scripts_empty_text, services_empty_text, toolkit_change_message)
+                        plain_key_action, plain_keys, toolkit_change_message)
 from ..windowlogic import MainWindowLogic
 from . import dialogs
 from .compat import API, QT_VERSION, QtCore, QtGui, QtWidgets, Qt, enum_value
@@ -243,6 +242,12 @@ class ListView(QtWidgets.QTreeView):
         self.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.setSortingEnabled(False)
 
+    def select(self, row: int) -> None:
+        """Select ``row`` and scroll it into view."""
+        index = self.model().index(row, 1)  # the name; the first column only shows an icon
+        self.setCurrentIndex(index)
+        self.scrollTo(index)
+
     def contextMenuEvent(self, event: QtGui.QContextMenuEvent) -> None:
         if event.reason() == QtGui.QContextMenuEvent.Reason.Mouse:
             index = self.indexAt(event.pos())
@@ -277,6 +282,9 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         self._shortcuts_dlg: QtWidgets.QDialog | None = None
         self._dim_labels: list[tuple[QtWidgets.QLabel, float]] = []
         self._status_icons: dict[str, QtGui.QIcon] = {}
+        # The list views' stacks and pages, with the title, subtitle and button of the "empty" page.
+        self._pages: dict[str, tuple[QtWidgets.QStackedWidget, dict[str, QtWidgets.QWidget], QtWidgets.QLabel,
+                                     QtWidgets.QLabel, QtWidgets.QPushButton]] = {}
 
         prefs = settings.prefs
         self.resize(prefs.window_width, prefs.window_height)
@@ -588,13 +596,14 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         loading_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lbox.addWidget(loading_lbl)
         lbox.addStretch(1)
-        self.svc_empty_btn = QtWidgets.QPushButton("Clear Search")
-        self.svc_empty_btn.clicked.connect(self.close_search)
-        empty, self.svc_empty_title, self.svc_empty_sub = self._empty_state(
-            icon("edit-find", SP.SP_FileDialogContentsView), "", "", self.svc_empty_btn)
-        self.svc_pages = {"loading": loading, "list": view, "empty": empty}
-        for page in self.svc_pages.values():
+        clear_btn = QtWidgets.QPushButton("Clear Search")
+        clear_btn.clicked.connect(self.close_search)
+        empty, title, subtitle = self._empty_state(
+            icon("edit-find", SP.SP_FileDialogContentsView), "", "", clear_btn)
+        pages = {"loading": loading, "list": view, "empty": empty}
+        for page in pages.values():
             self.svc_stack.addWidget(page)
+        self._pages["services"] = (self.svc_stack, pages, title, subtitle, clear_btn)
 
         # Details panel.
         self.d_name = QtWidgets.QLabel()
@@ -662,14 +671,13 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         add_btn = QtWidgets.QPushButton("&Add Script…")
         add_btn.setDefault(True)
         add_btn.clicked.connect(self.on_script_add)
-        empty, self.scr_empty_title, self.scr_empty_sub = self._empty_state(
+        empty, title, subtitle = self._empty_state(
             icon(("utilities-terminal", "application-x-executable"), SP.SP_ComputerIcon),
             "", "", add_btn)
-        self.scr_empty_btn = add_btn
         self.scr_stack = QtWidgets.QStackedWidget()
         self.scr_stack.addWidget(view)
         self.scr_stack.addWidget(empty)
-        self.scr_empty_page = empty
+        self._pages["scripts"] = (self.scr_stack, {"list": view, "empty": empty}, title, subtitle, add_btn)
 
         self.s_details = QtWidgets.QLabel()
         self.s_details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -736,48 +744,21 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
     def current_view(self) -> str:
         return "scripts" if self.tabs.currentIndex() == 1 else "services"
 
-    def _populate_services(self) -> None:
-        pinned, system = self.services.filtered(self.query)
-        visible = pinned + system
-        # Compare both parts: moving the pinned/system boundary can leave the
-        # concatenated list unchanged while the divider row must move.
-        if (pinned, system) != self._visible_services:
-            selected = self.selected_service()
-            self._visible_services = (pinned, system)
-            rows: list[str | None] = list(pinned)
-            if pinned and system:
-                rows.append(None)
-            rows.extend(system)
-            self.svc_model.set_rows(rows)
-            if pinned and system:
-                self.svc_view.setFirstColumnSpanned(len(pinned), QtCore.QModelIndex(), True)
-            self._select_service(selected or (visible[0] if visible else None))
-        else:
-            self.svc_model.refresh()
+    def _set_service_rows(self, rows: list[str | None]) -> None:
+        self.svc_model.set_rows(rows)
+        if None in rows:
+            self.svc_view.setFirstColumnSpanned(rows.index(None), QtCore.QModelIndex(), True)
 
-        if not self._refresher.loaded:
-            page = "loading"
-        else:
-            page = "list" if visible else "empty"
-            title, subtitle = services_empty_text(self.query)
-            self.svc_empty_title.setText(title)
-            self.svc_empty_sub.setText(subtitle)
-            self.svc_empty_btn.setVisible(bool(self.query))
-        self.svc_stack.setCurrentWidget(self.svc_pages[page])
-        self._on_service_selected()
-        self._update_counts()
+    def _select_service_row(self, position: int) -> None:
+        self.svc_view.select(position)
 
-    def _select_service(self, name: str | None) -> None:
-        rows = self.svc_model.rows
-        if not rows:
-            return
-        row = rows.index(name) if name is not None and name in rows else \
-            next((i for i, n in enumerate(rows) if n is not None), None)
-        if row is None:
-            return
-        index = self.svc_model.index(row, ServiceModel.C_NAME)
-        self.svc_view.setCurrentIndex(index)
-        self.svc_view.scrollTo(index)
+    def _show_page(self, view: str, page: str, title: str, subtitle: str, button: bool) -> None:
+        """Show ``page`` of the list ``view``; the texts and the button belong to the "empty" one."""
+        stack, pages, title_label, subtitle_label, empty_button = self._pages[view]
+        title_label.setText(title)
+        subtitle_label.setText(subtitle)
+        empty_button.setVisible(button)
+        stack.setCurrentWidget(pages[page])
 
     def _on_service_activated(self, index: QtCore.QModelIndex) -> None:
         if index.isValid() and self.svc_model.rows[index.row()] is not None:
@@ -789,55 +770,27 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
             return None
         return self.svc_model.rows[rows[0].row()]
 
-    def _on_service_selected(self) -> None:
-        name = self.selected_service()
-        if name is None:
-            self.d_name.setText("No service selected")
-            for lbl in (self.d_desc, self.d_badges, self.d_metrics):
-                lbl.setText("")
-        else:
-            info = self.services.get(name)
-            dim = dim_color(self, 0.6)
-            pin = "  ·  pinned" if self.services.is_pinned(name) else ""
-            self.d_name.setText(f"<b>{esc(name)}</b><span style='color:{dim}'>{unit_suffix(name)}{pin}</span>")
-            self.d_desc.setText(info.description)
-            a_col = active_color(info.active) or "gray"
-            u_col = UNIT_COLORS.get(info.unit, "gray")
-            self.d_badges.setText(
-                f"<span style='color:{a_col}'>● {esc(info.active)}</span>&nbsp;&nbsp;&nbsp;&nbsp;"
-                f"<span style='color:{u_col}'>{esc(info.unit)}</span>")
-            label_col = dim_color(self, 0.7)
-            if info.is_running:
-                cpu, memory, pid = metric_texts(info)
-                self.d_metrics.setText(
-                    f"<span style='color:{label_col}'>CPU</span> {cpu}&nbsp;&nbsp; "
-                    f"<span style='color:{label_col}'>Memory</span> {memory}&nbsp;&nbsp; "
-                    f"<span style='color:{label_col}'>PID</span> {pid}")
-            else:
-                self.d_metrics.setText(f"<span style='color:{dim}'>Not running</span>")
-        self._update_actions()
+    def _dim(self, text: str, alpha: float) -> str:
+        return self._colored(text, dim_color(self, alpha))
+
+    @staticmethod
+    def _colored(text: str, color: str) -> str:
+        return f"<span style='color:{color}'>{text}</span>"
+
+    def _show_service_details(self, name: str, description: str, badges: str, metrics: str) -> None:
+        self.d_name.setText(name)
+        self.d_desc.setText(description)
+        self.d_badges.setText(badges)
+        self.d_metrics.setText(metrics)
 
     # ------------------------------------------------------------------
     # Scripts: data
     # ------------------------------------------------------------------
-    def _populate_scripts(self, select: str | None = None) -> None:
-        selected = select or self.selected_script_name()
-        visible = self.scripts.filtered(self.query)
-        self.scr_model.set_scripts(visible)
-        if visible:
-            self.scr_stack.setCurrentWidget(self.scr_view)
-            row = next((i for i, s in enumerate(visible) if s.name == selected), 0)
-            index = self.scr_model.index(row, ScriptModel.C_NAME)
-            self.scr_view.setCurrentIndex(index)
-            self.scr_view.scrollTo(index)
-        else:
-            self.scr_stack.setCurrentWidget(self.scr_empty_page)
-            title, subtitle = scripts_empty_text(len(self.scripts.scripts), self.scripts.config_file)
-            self.scr_empty_title.setText(title)
-            self.scr_empty_sub.setText(subtitle)
-            self.scr_empty_btn.setVisible(not self.scripts.scripts)
-        self._on_script_selected()
-        self._update_counts()
+    def _set_script_rows(self, scripts: list[Script]) -> None:
+        self.scr_model.set_scripts(scripts)
+
+    def _select_script_row(self, position: int) -> None:
+        self.scr_view.select(position)
 
     def selected_script_name(self) -> str | None:
         rows = self.scr_view.selectionModel().selectedRows()
@@ -845,15 +798,8 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
             return None
         return self.scr_model.rows[rows[0].row()][0].name
 
-    def _on_script_selected(self) -> None:
-        script = self.selected_script()
-        if script is None:
-            self.s_details.setText(f"<span style='color:{dim_color(self, 0.6)}'>No script selected</span>")
-        else:
-            state = "" if script.exists else f"&nbsp;&nbsp; <span style='color:{C_ERROR}'>file not found</span>"
-            self.s_details.setText(f"<b>{esc(script.name)}</b>&nbsp;&nbsp; "
-                                   f"<span style='color:{dim_color(self, 0.7)}'>{esc(script.path)}</span>{state}")
-        self._update_actions()
+    def _show_script_details(self, text: str) -> None:
+        self.s_details.setText(text)
 
     # ------------------------------------------------------------------
     # Action sensitivity / labels (hooks of MainWindowLogic._update_actions)

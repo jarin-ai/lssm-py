@@ -15,10 +15,8 @@ from .. import APP_NAME  # noqa: E402
 from ..config import Options  # noqa: E402
 from ..prefs import PrefsStore  # noqa: E402
 from ..scripts import Script  # noqa: E402
-from ..services import unit_suffix  # noqa: E402
 from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, UNIT_COLORS,  # noqa: E402
-                        active_color, audit_note, metric_texts, plain_key_action,
-                        scripts_empty_text, services_empty_text)
+                        active_color, audit_note, metric_texts, plain_key_action)
 from ..windowlogic import MainWindowLogic, service_buttons  # noqa: E402
 from . import dialogs  # noqa: E402
 from .listview import CellUpdate, ListRow, ListView, text_cell  # noqa: E402
@@ -90,6 +88,8 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         self._closed = False
         self._auto_refresh_id = 0
         self._close_confirmed = False
+        # The list views' stacks, with the title, subtitle and button of their "empty" page.
+        self._pages: dict[str, tuple[Gtk.Stack, Gtk.Label, Gtk.Label, Gtk.Button]] = {}
 
         prefs = settings.prefs
         # GTK 4 keeps the default size at the last non-maximized size.
@@ -287,10 +287,10 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         spinner.set_size_request(32, 32)
         loading.append(spinner)
         loading.append(Gtk.Label(label="Querying systemd…"))
-        self.svc_empty_btn = Gtk.Button(label="Clear Search")
-        self.svc_empty_btn.connect("clicked", lambda *_: self.close_search())
-        empty, self.svc_empty_title, self.svc_empty_sub = _empty_state(
-            "edit-find-symbolic", "", "", self.svc_empty_btn)
+        clear_btn = Gtk.Button(label="Clear Search")
+        clear_btn.connect("clicked", lambda *_: self.close_search())
+        empty, title, subtitle = _empty_state("edit-find-symbolic", "", "", clear_btn)
+        self._pages["services"] = (self.svc_stack, title, subtitle, clear_btn)
         self.svc_stack.add_named(loading, "loading")
         self.svc_stack.add_named(view.frame, "list")
         self.svc_stack.add_named(empty, "empty")
@@ -369,10 +369,9 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
 
         add_btn = Gtk.Button(label="_Add Script…", use_underline=True, action_name="win.script-add")
         add_btn.add_css_class("suggested-action")
-        none, self.scr_empty_title, self.scr_empty_sub = _empty_state(
-            "utilities-terminal-symbolic", "", "", add_btn)
-        self.scr_empty_btn = add_btn
+        none, title, subtitle = _empty_state("utilities-terminal-symbolic", "", "", add_btn)
         self.scr_stack = Gtk.Stack(vexpand=True)
+        self._pages["scripts"] = (self.scr_stack, title, subtitle, add_btn)
         self.scr_stack.add_named(view.frame, "list")
         self.scr_stack.add_named(none, "empty")
 
@@ -530,40 +529,19 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
     def current_view(self) -> str:
         return self.stack.get_visible_child_name() or "services"
 
-    def _populate_services(self) -> None:
-        pinned, system = self.services.filtered(self.query)
-        visible = pinned + system
-        # Compare both parts: moving the pinned/system boundary can leave the
-        # concatenated list unchanged while the divider row must move.
-        if (pinned, system) != self._visible_services:
-            selected = self.selected_service()
-            self._visible_services = (pinned, system)
-            rows = [ListRow(name) for name in pinned]
-            if pinned and system:
-                rows.append(ListRow("", separator=True))
-            rows += [ListRow(name) for name in system]
-            self.svc_view.set_rows(rows)
-            self._select_service(selected or (visible[0] if visible else None))
-        else:
-            self.svc_view.refresh()
+    def _set_service_rows(self, rows: list[str | None]) -> None:
+        self.svc_view.set_rows([ListRow(name or "", separator=name is None) for name in rows])
 
-        if not self._refresher.loaded:
-            self.svc_stack.set_visible_child_name("loading")
-        else:
-            title, subtitle = services_empty_text(self.query)
-            self.svc_empty_title.set_text(title)
-            self.svc_empty_sub.set_text(subtitle)
-            self.svc_empty_btn.set_visible(bool(self.query))
-            self.svc_stack.set_visible_child_name("list" if visible else "empty")
-        self._on_service_selected()
-        self._update_counts()
+    def _select_service_row(self, position: int) -> None:
+        self.svc_view.select(position)
 
-    def _select_service(self, name: str | None) -> None:
-        """Select ``name``, or the first service when it is not listed."""
-        if self.svc_view.store.get_n_items():  # the first row is never the divider
-            position = next((i for i, row in enumerate(self.svc_view.store)
-                             if row.name == name and not row.separator), 0)
-            self.svc_view.select(position)
+    def _show_page(self, view: str, page: str, title: str, subtitle: str, button: bool) -> None:
+        """Show ``page`` of the list ``view``; the texts and the button belong to the "empty" one."""
+        stack, title_label, subtitle_label, empty_button = self._pages[view]
+        title_label.set_text(title)
+        subtitle_label.set_text(subtitle)
+        empty_button.set_visible(button)
+        stack.set_visible_child_name(page)
 
     def _on_service_selection_changed(self, selection: Gtk.SingleSelection,
                                       position: int, n_items: int) -> None:
@@ -595,69 +573,35 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
             return None
         return row.name
 
-    def _on_service_selected(self) -> None:
-        name = self.selected_service()
-        if name is None:
-            _set_label_markup(self.d_name, "No service selected")
-            self.d_desc.set_text("")
-            self.d_badges.set_text("")
-            _set_label_markup(self.d_metrics, "")
-        else:
-            info = self.services.get(name)
-            esc = GLib.markup_escape_text
-            pin = "  ·  pinned" if self.services.is_pinned(name) else ""
-            _set_label_markup(self.d_name, f"<b>{esc(name)}</b><span alpha='60%'>{unit_suffix(name)}{pin}</span>")
-            self.d_desc.set_text(info.description)
-            a_col = active_color(info.active) or "gray"
-            u_col = UNIT_COLORS.get(info.unit, "gray")
-            self.d_badges.set_markup(
-                f"<span foreground='{a_col}'>● {esc(info.active)}</span>    "
-                f"<span foreground='{u_col}'>{esc(info.unit)}</span>")
-            if info.is_running:
-                cpu, memory, pid = metric_texts(info)
-                _set_label_markup(
-                    self.d_metrics,
-                    f"<span alpha='70%'>CPU</span> {cpu}   "
-                    f"<span alpha='70%'>Memory</span> {memory}   "
-                    f"<span alpha='70%'>PID</span> {pid}")
-            else:
-                _set_label_markup(self.d_metrics, "<span alpha='60%'>Not running</span>")
-        self._update_actions()
+    @staticmethod
+    def _dim(text: str, alpha: float) -> str:
+        return f"<span alpha='{alpha:.0%}'>{text}</span>"
+
+    @staticmethod
+    def _colored(text: str, color: str) -> str:
+        return f"<span foreground='{color}'>{text}</span>"
+
+    def _show_service_details(self, name: str, description: str, badges: str, metrics: str) -> None:
+        _set_label_markup(self.d_name, name)
+        self.d_desc.set_text(description)
+        self.d_badges.set_markup(badges)
+        _set_label_markup(self.d_metrics, metrics)
 
     # ------------------------------------------------------------------
     # Scripts: data
     # ------------------------------------------------------------------
-    def _populate_scripts(self, select: str | None = None) -> None:
-        selected = select or self.selected_script_name()
-        visible = self.scripts.filtered(self.query)
-        self.scr_view.set_rows([ListRow(s.name, s.path, exists=s.exists) for s in visible])
-        if visible:
-            self.scr_stack.set_visible_child_name("list")
-            position = next((i for i, s in enumerate(visible) if s.name == selected), 0)
-            self.scr_view.select(position)
-        else:
-            self.scr_stack.set_visible_child_name("empty")
-            title, subtitle = scripts_empty_text(len(self.scripts.scripts), self.scripts.config_file)
-            self.scr_empty_title.set_text(title)
-            self.scr_empty_sub.set_text(subtitle)
-            self.scr_empty_btn.set_visible(not self.scripts.scripts)
-        self._on_script_selected()
-        self._update_counts()
+    def _set_script_rows(self, scripts: list[Script]) -> None:
+        self.scr_view.set_rows([ListRow(s.name, s.path, exists=s.exists) for s in scripts])
+
+    def _select_script_row(self, position: int) -> None:
+        self.scr_view.select(position)
 
     def selected_script_name(self) -> str | None:
         row = self.scr_view.selected_row
         return row.name if row is not None else None
 
-    def _on_script_selected(self) -> None:
-        script = self.selected_script()
-        if script is None:
-            _set_label_markup(self.s_details, "<span alpha='60%'>No script selected</span>")
-        else:
-            esc = GLib.markup_escape_text
-            state = "" if script.exists else f"   <span foreground='{C_ERROR}'>file not found</span>"
-            _set_label_markup(self.s_details, f"<b>{esc(script.name)}</b>   "
-                                              f"<span alpha='70%'>{esc(script.path)}</span>{state}")
-        self._update_actions()
+    def _show_script_details(self, text: str) -> None:
+        _set_label_markup(self.s_details, text)
 
     # ------------------------------------------------------------------
     # Action sensitivity / labels (hooks of MainWindowLogic._update_actions)

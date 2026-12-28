@@ -16,10 +16,11 @@ from .config import Options
 from .prefs import PrefsStore
 from .refresh import ServiceRefresher
 from .scripts import Script, ScriptStore
-from .services import ServiceInfo, ServiceStore, journal, status
-from .uicommon import (AUTO_REFRESH_SECONDS, CONFIRMED_SERVICE_ACTIONS, pin_result, script_result_status,
-                       scripts_count_text, service_action_cancelled, service_action_question,
-                       service_action_result, service_action_running, services_count_text, unpin_result)
+from .services import ServiceInfo, ServiceStore, journal, status, unit_suffix
+from .uicommon import (AUTO_REFRESH_SECONDS, C_ERROR, CONFIRMED_SERVICE_ACTIONS, UNIT_COLORS, active_color,
+                       metric_texts, pin_result, script_result_status, scripts_count_text, scripts_empty_text,
+                       service_action_cancelled, service_action_question, service_action_result,
+                       service_action_running, services_count_text, services_empty_text, unpin_result)
 
 # Actions that need a selected service that has no action running.
 SERVICE_CONTROL_ACTIONS = ("svc-toggle-active", "svc-restart", "svc-toggle-enabled")
@@ -27,6 +28,8 @@ SERVICE_CONTROL_ACTIONS = ("svc-toggle-active", "svc-restart", "svc-toggle-enabl
 SERVICE_VIEW_ACTIONS = ("svc-pin", "svc-logs", "svc-status")
 # Actions that need a selected script.
 SCRIPT_ACTIONS = ("script-run", "script-run-admin", "script-edit", "script-remove")
+
+_GAP = "\u00a0\u00a0"  # between parts of the details; HTML would merge normal spaces
 
 
 def service_buttons(info: ServiceInfo, pinned: bool) -> dict[str, tuple[str, str | None]]:
@@ -49,13 +52,14 @@ class MainWindowLogic:
     (its ``ScriptRunDialog``), ``markup_escape`` (escapes text for its
     markup) and ``_run_in_thread`` (its ``run_in_thread``).  It provides ``current_view``,
     ``selected_service()``, ``selected_script_name()``, ``set_status()``,
-    ``_populate_services()`` (which sets ``_visible_services``),
-    ``_populate_scripts()``, ``_select_service()``,
     ``_focus_current_list()``, ``_edit_script()``, and the hooks
-    ``_confirm()``, ``_is_closed()``, ``_refresh_service_rows()``,
-    ``_defer()``, ``_set_action_enabled()``, ``_show_service_buttons()``,
-    ``_show_refreshing()``, ``_run_auto_refresh()``, ``_show_counts()`` and
-    ``_open_folder()``.
+    ``_confirm()``, ``_is_closed()``, ``_set_service_rows()``,
+    ``_refresh_service_rows()``, ``_select_service_row()``,
+    ``_set_script_rows()``, ``_select_script_row()``, ``_show_page()``,
+    ``_show_service_details()``, ``_show_script_details()``, ``_dim()``,
+    ``_colored()``, ``_defer()``, ``_set_action_enabled()``,
+    ``_show_service_buttons()``, ``_show_refreshing()``,
+    ``_run_auto_refresh()``, ``_show_counts()`` and ``_open_folder()``.
 
     ``_confirm(title, body, accept_label, on_accept, on_cancel=None)`` asks
     a yes/no question and calls one of the callbacks once it is answered.
@@ -77,6 +81,7 @@ class MainWindowLogic:
         self.busy: dict[str, str] = {}  # services with a running action -> that action
         self._run_dialogs: dict = {}  # script name -> its ScriptRunner
         self._visible_services: tuple[list[str], list[str]] = ([], [])  # (pinned, system)
+        self._service_rows: list[str | None] = []  # the same as rows; None: the divider
         self._initialized = False
         self._confirming_close = False
         self._refresher = ServiceRefresher(
@@ -182,7 +187,48 @@ class MainWindowLogic:
                     self._set_action_enabled("svc-toggle-active", False)
             self._show_service_buttons(service_buttons(info, self.services.is_pinned(name)))
 
-    # -- services ---------------------------------------------------------
+    # -- services: list and details ----------------------------------------
+    def _populate_services(self) -> None:
+        """Show the services that match the filter; the selection is kept if possible."""
+        pinned, system = self.services.filtered(self.query)
+        # Compare both parts: moving the pinned/system boundary can leave the
+        # concatenated list unchanged while the divider row must move.
+        if (pinned, system) != self._visible_services:
+            selected = self.selected_service()
+            self._visible_services = (pinned, system)
+            self._service_rows = [*pinned, *([None] if pinned and system else []), *system]
+            self._set_service_rows(self._service_rows)
+            self._select_service(selected)
+        else:
+            self._refresh_service_rows()
+        page = "loading" if not self._refresher.loaded else "list" if self._service_rows else "empty"
+        self._show_page("services", page, *services_empty_text(self.query), bool(self.query))
+        self._on_service_selected()
+        self._update_counts()
+
+    def _select_service(self, name: str | None) -> None:
+        """Select ``name``, or the first service when it is not listed."""
+        rows = self._service_rows
+        if rows:  # the first row is never the divider
+            self._select_service_row(rows.index(name) if name is not None and name in rows else 0)
+
+    def _on_service_selected(self) -> None:
+        name = self.selected_service()
+        if name is None:
+            self._show_service_details("No service selected", "", "", "")
+        else:
+            info, esc = self.services.get(name), self.markup_escape
+            pin = f"{_GAP}·{_GAP}pinned" if self.services.is_pinned(name) else ""
+            active = self._colored(f"● {esc(info.active)}", active_color(info.active) or "gray")
+            unit = self._colored(esc(info.unit), UNIT_COLORS.get(info.unit, "gray"))
+            metrics = f"{_GAP} ".join(f"{self._dim(title, 0.7)} {text}" for title, text in
+                                      zip(("CPU", "Memory", "PID"), metric_texts(info)))
+            self._show_service_details(f"<b>{esc(name)}</b>{self._dim(unit_suffix(name) + pin, 0.6)}",
+                                       info.description, f"{active}{_GAP}{_GAP}{unit}",
+                                       metrics if info.is_running else self._dim("Not running", 0.6))
+        self._update_actions()
+
+    # -- services: actions ------------------------------------------------
     def refresh_services(self, reload_units: bool = False, then: Callable[[], None] | None = None) -> None:
         """Re-query systemd in a worker thread (unit list too when ``reload_units``).
 
@@ -359,6 +405,29 @@ class MainWindowLogic:
         self._confirm("Scripts are still running", f"{verb} terminates {names}.", button, stop_all, keep)
 
     # -- scripts ----------------------------------------------------------
+    def _populate_scripts(self, select: str | None = None) -> None:
+        """Show the scripts that match the filter, with ``select`` or the previous selection."""
+        selected = select or self.selected_script_name()
+        visible = self.scripts.filtered(self.query)
+        total = len(self.scripts.scripts)
+        self._set_script_rows(visible)
+        self._show_page("scripts", "list" if visible else "empty",
+                        *scripts_empty_text(total, self.scripts.config_file), not total)
+        if visible:
+            self._select_script_row(next((i for i, s in enumerate(visible) if s.name == selected), 0))
+        self._on_script_selected()
+        self._update_counts()
+
+    def _on_script_selected(self) -> None:
+        script = self.selected_script()
+        if script is None:
+            self._show_script_details(self._dim("No script selected", 0.6))
+        else:
+            esc = self.markup_escape
+            missing = "" if script.exists else f"{_GAP} {self._colored('file not found', C_ERROR)}"
+            self._show_script_details(f"<b>{esc(script.name)}</b>{_GAP} {self._dim(esc(script.path), 0.7)}{missing}")
+        self._update_actions()
+
     def selected_script(self) -> Script | None:
         name = self.selected_script_name()
         return self.scripts.find(name) if name else None

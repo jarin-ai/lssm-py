@@ -25,8 +25,8 @@ from lssm.scripts import (ElevationError, Script, ScriptStore, build_run_argv, i
                           terminate_process_group)
 from lssm.services import ActionResult, ServiceInfo, ServiceStore, parse_show_output, past_tense
 from lssm.termtext import TerminalText
-from lssm.uicommon import (MAY_RUN_NOTE, SHORTCUTS, TERMINATED_NOTE, accel_label, accelerators, audit_note, classify_log_line,
-                           metric_texts, plain_key_action, script_edit_hints,
+from lssm.uicommon import (MAY_RUN_NOTE, SHORTCUTS, TERMINATED_NOTE, accel_label, accelerators, audit_note,
+                           classify_log_line, metric_texts, plain_key_action, script_edit_hints,
                            script_result_banner, script_result_status, scripts_count_text, scripts_empty_text,
                            service_action_cancelled, service_action_question, service_action_result,
                            service_action_running, services_count_text, services_empty_text,
@@ -1433,6 +1433,120 @@ class FakeWindow(MainWindowLogic):
 
     def _show_service_buttons(self, buttons):
         self.buttons = buttons
+
+
+class FakeLists(FakeWindow):
+    """A FakeWindow with the real list logic; ``shown`` is what the toolkit would draw."""
+
+    _populate_services = MainWindowLogic._populate_services
+    _populate_scripts = MainWindowLogic._populate_scripts
+    _select_service = MainWindowLogic._select_service
+
+    def __init__(self, tmp: Path, audit: AuditLog) -> None:
+        self.shown: dict = {}
+        super().__init__(tmp, audit)
+        self.services.system = ["cron", "ssh"]
+
+    def _dim(self, text, alpha):
+        return f"({text})"
+
+    def _colored(self, text, color):
+        return text
+
+    def _set_service_rows(self, rows):
+        self.shown["services"] = rows
+
+    def _select_service_row(self, position):
+        self.selected = self.shown["services"][position]
+
+    def _set_script_rows(self, scripts):
+        self.shown["scripts"] = [s.name for s in scripts]
+
+    def _select_script_row(self, position):
+        self.selected_script_name_value = self.shown["scripts"][position]
+
+    def _show_page(self, view, page, title, subtitle, button):
+        self.shown[f"{view} page"] = (page, title, button)
+
+    def _show_service_details(self, name, description, badges, metrics):
+        self.shown["details"] = (name, description, badges, metrics)
+
+    def _show_script_details(self, text):
+        self.shown["script"] = text
+
+
+class ListLogicTests(TmpDirTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.win = FakeLists(self.tmp, self.audit)
+
+    def test_service_rows_and_selection(self) -> None:
+        win = self.win
+        win.selected = "ssh"
+        win._populate_services()
+        self.assertEqual((win.shown["services"], win.selected), (["cron", "ssh"], "ssh"))
+        win.services.pinned = ["cron"]  # the names stay the same, but a divider is needed
+        win._populate_services()
+        self.assertEqual((win.shown["services"], win.selected), (["cron", None, "ssh"], "ssh"))
+        del win.shown["services"]
+        win._populate_services()
+        self.assertNotIn("services", win.shown)  # nothing changed: the rows are only drawn again
+        self.assertEqual(win.calls[-2:], ["rows", "2 services · 1 pinned"])
+        win.query = "cron"
+        win._populate_services()
+        self.assertEqual((win.shown["services"], win.selected), (["cron"], "cron"))
+        win.query = ""
+        win.selected = None
+        win._populate_services()
+        self.assertEqual(win.selected, "cron")  # the first service, not the divider
+
+    def test_services_page(self) -> None:
+        win = self.win
+        win._refresher.loaded = False
+        win._populate_services()
+        self.assertEqual(win.shown["services page"][0], "loading")
+        win._refresher.loaded = True
+        win._populate_services()
+        self.assertEqual(win.shown["services page"][0], "list")
+        win._apply_query("nothing")
+        self.assertEqual(win.shown["services page"], ("empty", "No Matching Services", True))
+
+    def test_service_details(self) -> None:
+        win = self.win
+        win.services.pinned = ["a&b"]
+        win.services.info = {"a&b": ServiceInfo("a&b", "failed", "static", "A & B", pid=7, cpu=1.5, mem_mb=2.0)}
+        win._select_service_row = lambda position: setattr(win, "selected", "a&b")
+        win._populate_services()
+        name, description, badges, metrics = win.shown["details"]
+        self.assertEqual((name, description), ("<b>a&amp;b</b>(.service\u00a0\u00a0·\u00a0\u00a0pinned)", "A & B"))
+        self.assertIn("● failed", badges)
+        self.assertIn("static", badges)
+        self.assertIn("(CPU) 1.5 %", metrics)
+        win.services.info = {}
+        win._on_service_selected()
+        self.assertEqual(win.shown["details"][3], "(Not running)")
+        win.selected = None
+        win._on_service_selected()
+        self.assertEqual(win.shown["details"], ("No service selected", "", "", ""))
+
+    def test_scripts(self) -> None:
+        win = self.win
+        win._populate_scripts()
+        self.assertEqual(win.shown["scripts page"], ("empty", "No Scripts Yet", True))
+        self.assertEqual(win.shown["script"], "(No script selected)")
+        for name in ("a", "b"):
+            win.scripts.add_or_update(name, f"/{name}.sh")
+        win._populate_scripts(select="b")
+        self.assertEqual((win.shown["scripts page"][0], win.selected_script_name_value), ("list", "b"))
+        self.assertIn("file not found", win.shown["script"])
+        win._populate_scripts()  # keeps the selection
+        self.assertEqual(win.selected_script_name_value, "b")
+        win.query = "a.sh"
+        win._populate_scripts()
+        self.assertEqual((win.shown["scripts"], win.selected_script_name_value), (["a"], "a"))
+        win.query = "nothing"
+        win._populate_scripts()
+        self.assertEqual(win.shown["scripts page"], ("empty", "No Matching Scripts", False))
 
 
 class WindowLogicTests(TmpDirTest):
