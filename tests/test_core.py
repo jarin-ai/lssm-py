@@ -740,6 +740,13 @@ class StopTests(unittest.TestCase):
             run.terminate()
             self.assertEqual(run.finished, [(None, TERMINATED_NOTE)])
 
+    def test_a_script_that_succeeds_after_stop_is_no_failure(self) -> None:
+        for code, result in ((0, (0, "")), (143, (143, TERMINATED_NOTE))):
+            run = FakeRun(None)
+            run.stop()
+            run._finish(code)
+            self.assertEqual(run.finished, [result])
+
     def test_a_restart_waits_until_scripts_are_killed(self) -> None:
         with mock.patch.object(scripts, "KILL_SECONDS", 0.2):
             proc = self.start("trap '' TERM HUP")

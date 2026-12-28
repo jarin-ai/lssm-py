@@ -86,7 +86,7 @@ class ScriptRunLogic:
     def _finish(self, code: int | None, note: str = "") -> None:
         if not self.running:
             return
-        if self._stop_requested and not note:
+        if self._stop_requested and not note and code != 0:
             note = TERMINATED_NOTE  # killed by Stop: not a script failure
         self._set_state(False, "Finished")
         self._show_result(*script_result_banner(code, note))
