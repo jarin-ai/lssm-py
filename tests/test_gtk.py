@@ -1,6 +1,6 @@
-"""Tests of the real GTK main window (skipped without GTK 4 or a display).
+"""Tests of the real GTK windows (skipped without GTK 4 or a display).
 
-The window is realized but never mapped, so nothing appears on the screen.
+The windows are realized but never mapped, so nothing appears on the screen.
 """
 
 from __future__ import annotations
@@ -12,21 +12,42 @@ from pathlib import Path
 from unittest import mock
 
 from lssm import services
+from lssm.audit import AuditLog
 from lssm.config import parse_args
 from lssm.prefs import PrefsStore, load_prefs
-from lssm.uicommon import SHORTCUTS
+from lssm.scripts import Script, ScriptStore
+from lssm.uicommon import SHORTCUTS, TERMINATED_NOTE
 from lssm.windowlogic import service_buttons
 
 try:
+    from lssm.gtk import dialogs
     from lssm.gtk.app import ACCELS, APP_ACTIONS
     from lssm.gtk.listview import ListView
+    from lssm.gtk.theme import ThemeManager
     from lssm.gtk.window import Gdk, Gio, GLib, Gtk, MainWindow
 except (ImportError, ValueError):
     Gtk = None
 
 
 @unittest.skipIf(Gtk is None or Gdk.Display.get_default() is None, "GTK 4 or a display is missing")
-class MainWindowTests(unittest.TestCase):
+class GtkTest(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        patcher = mock.patch.object(Gtk.Window, "present", Gtk.Window.realize)  # stay invisible
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def wait(self, condition) -> None:
+        end = time.monotonic() + 10
+        while not condition():
+            self.assertLess(time.monotonic(), end, "timed out")
+            GLib.MainContext.default().iteration(False)
+            time.sleep(0.002)
+
+
+class MainWindowTests(GtkTest):
     """The real main window, with made-up services instead of systemd's."""
 
     @classmethod
@@ -35,9 +56,7 @@ class MainWindowTests(unittest.TestCase):
         cls.app.register()
 
     def setUp(self) -> None:
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.tmp = Path(tmp.name)
+        super().setUp()
         (self.tmp / "services.conf").write_text("ssh\n")
         info = {name: services.ServiceInfo(name, "active", "enabled", f"{name} daemon", pid=1)
                 for name in ("acpid", "cron", "ssh")}
@@ -50,13 +69,6 @@ class MainWindowTests(unittest.TestCase):
         self.addCleanup(self.window.destroy)
         self.window.realize()
         self.wait(lambda: self.window._refresher.loaded)
-
-    def wait(self, condition) -> None:
-        end = time.monotonic() + 10
-        while not condition():
-            self.assertLess(time.monotonic(), end, "timed out")
-            GLib.MainContext.default().iteration(False)
-            time.sleep(0.002)
 
     def select(self, position: int) -> None:
         self.window.svc_view.selection.set_selected(position)
@@ -182,6 +194,99 @@ class MainWindowTests(unittest.TestCase):
         self.assertIn('ACTION="restart" TARGET="ssh" RESULT="UNKNOWN"', (self.tmp / "log").read_text())
         saved = load_prefs(self.options.paths.prefs_file)
         self.assertEqual((saved.window_width, saved.window_height), (900, 700))
+
+
+class DialogTests(GtkTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.parent = Gtk.Window()
+        self.addCleanup(self.parent.destroy)
+
+    def run_script(self, text: str) -> tuple:
+        path, finished = self.tmp / "a.sh", []
+        path.write_text(text)
+        run = dialogs.ScriptRunDialog(self.parent, Script("a", str(path)),
+                                      lambda _script, code, note, _admin: finished.append((code, note)))
+        self.addCleanup(run.terminate)
+        return run, finished
+
+    @unittest.skipUnless(Gtk and dialogs.HAVE_VTE, "VTE is not installed")
+    def test_exit_code_of_a_script_in_the_terminal(self) -> None:
+        run, finished = self.run_script("exit 3\n")
+        self.assertTrue(run.running)
+        self.wait(lambda: finished)
+        self.assertEqual(finished, [(3, "")])
+        self.assertEqual(run.titles.title.get_text(), "Finished: a")
+        self.assertEqual(run.result_label.get_text(), "Script exited with code 3.")
+
+    @unittest.skipUnless(Gtk and dialogs.HAVE_VTE, "VTE is not installed")
+    def test_stop_a_script_in_the_terminal(self) -> None:
+        run, finished = self.run_script("sleep 60\n")
+        self.wait(lambda: run.pid)
+        run.stop()
+        self.wait(lambda: finished)
+        self.assertEqual(finished[0][1], TERMINATED_NOTE)
+
+    def test_follow_reloads_until_the_window_is_closed(self) -> None:
+        texts = iter(range(100))
+        with mock.patch.object(GLib, "timeout_add_seconds", lambda _s, tick: GLib.timeout_add(10, tick)):
+            viewer = dialogs.TextViewerDialog(self.parent, "t", "s", lambda _n: str(next(texts)), with_lines=True)
+            self.wait(lambda: viewer._text == "0")
+            viewer.follow_btn.set_active(True)
+            self.wait(lambda: viewer._text == "3")
+        viewer.dialog.close()
+        self.assertEqual((viewer._closed, viewer._follow_id), (True, 0))
+
+    def test_edit_a_script(self) -> None:
+        store, results = ScriptStore(self.tmp / "scripts.conf", AuditLog(self.tmp / "log"), self.tmp), []
+        (self.tmp / "a.sh").touch()
+        for response in (Gtk.ResponseType.OK, Gtk.ResponseType.CANCEL):
+            edit = dialogs.ScriptEditDialog(self.parent, store, self.tmp, Script("old", "/old.sh"), results.append)
+            edit.name_entry.set_text("a=b")
+            self.assertFalse(edit.ok_btn.get_sensitive())
+            edit.name_entry.set_text(" new ")
+            edit.path_entry.set_text("~/a.sh")
+            self.assertTrue(edit.ok_btn.get_sensitive())
+            edit.dialog.response(response)
+        self.assertEqual(results, [("new", str((self.tmp / "a.sh").resolve())), None])
+
+
+class FakeSettings:
+    """The part of Gtk.Settings that ThemeManager uses, with a given session theme."""
+
+    def __init__(self, session_theme: str) -> None:
+        self.session = {"gtk_theme_name": session_theme, "gtk_application_prefer_dark_theme": False}
+        self.props = mock.Mock(**self.session)
+
+    def reset_property(self, name: str) -> None:
+        name = name.replace("-", "_")
+        setattr(self.props, name, self.session[name])
+
+    def connect(self, *_args) -> None:
+        pass
+
+
+class ThemeTests(GtkTest):
+    def theme(self, session: str, mode: str, desktop_dark: bool = False) -> tuple[str, bool]:
+        """(theme name, prefer dark) that ``mode`` leads to."""
+        settings = FakeSettings(session)
+        with mock.patch.object(ThemeManager, "_watch_portal"):
+            manager = ThemeManager(settings)
+        manager._dirs = [self.tmp]
+        manager._set_system_scheme(1 if desktop_dark else 0)
+        manager.set_mode(mode)
+        return settings.props.gtk_theme_name, settings.props.gtk_application_prefer_dark_theme
+
+    def test_theme_of_each_mode(self) -> None:
+        for path in ("Two/gtk-4.0/gtk.css", "Two-Dark/gtk-4.0/gtk.css",
+                     "One/gtk-4.0/gtk.css", "One/gtk-4.0/gtk-dark.css"):
+            (self.tmp / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.tmp / path).touch()
+        self.assertEqual(self.theme("Two", "dark"), ("Two-Dark", True))  # has no dark variant itself
+        self.assertEqual(self.theme("One", "dark"), ("One", True))
+        self.assertEqual(self.theme("Two-Dark", "light"), ("Two", False))
+        self.assertEqual(self.theme("Two", "system"), ("Two", False))
+        self.assertEqual(self.theme("One", "system", desktop_dark=True), ("One", True))
 
 
 if __name__ == "__main__":

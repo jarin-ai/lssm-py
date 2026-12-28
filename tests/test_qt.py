@@ -10,14 +10,15 @@ from pathlib import Path
 from unittest import mock
 
 from lssm import services
+from lssm.audit import AuditLog
 from lssm.config import parse_args
 from lssm.prefs import JOURNAL_LINES_RANGE, PrefsStore
-from lssm.scripts import ElevationError, Script
+from lssm.scripts import ElevationError, Script, ScriptStore
 from lssm.uicommon import SHORTCUTS, TERMINATED_NOTE
 
 try:
-    from lssm.qt import dialogs
-    from lssm.qt.compat import Qt, QtGui, QtWidgets
+    from lssm.qt import dialogs, theme
+    from lssm.qt.compat import Qt, QtCore, QtGui, QtWidgets
     from lssm.qt.window import MainWindow
 except ImportError:
     dialogs = None
@@ -167,6 +168,63 @@ class ScriptRunTests(QtTest):
         self.assertFalse(dialog.running)
         self.assertIn("another window", dialog.result_bar.text())
         self.assertEqual(self.finished, [])
+
+
+class ViewerTests(QtTest):
+    def test_follow_keeps_the_place_or_stays_at_the_end(self) -> None:
+        lines = 200
+        viewer = dialogs.TextViewerDialog(None, "t", "s", lambda _n: "\n".join(map(str, range(lines))),
+                                          with_lines=True, scroll_to_end=True)
+        self.addCleanup(viewer.close)
+        bar = viewer.view.verticalScrollBar()
+
+        def follow(new_lines: int) -> None:
+            nonlocal lines
+            lines = new_lines
+            viewer.follow_timer.timeout.emit()
+            self.wait(lambda: viewer.view.blockCount() == lines)
+
+        self.wait(lambda: viewer.view.blockCount() == lines)
+        self.assertGreater(bar.maximum(), 0)
+        self.assertEqual(bar.value(), bar.maximum())
+        follow(210)
+        self.assertEqual(bar.value(), bar.maximum())
+        bar.setValue(50)
+        follow(220)
+        self.assertEqual(bar.value(), 50)
+        viewer._on_follow_toggled(True)
+        self.assertTrue(viewer.follow_timer.isActive())
+        viewer.close()
+        self.assertFalse(viewer.follow_timer.isActive())
+
+
+class EditTests(QtTest):
+    def test_edit_a_script(self) -> None:
+        store = ScriptStore(self.tmp / "scripts.conf", AuditLog(self.tmp / "log"), self.tmp)
+        (self.tmp / "a.sh").touch()
+        for close, result in (("accept", ("new", str((self.tmp / "a.sh").resolve()))), ("reject", None)):
+            edit = dialogs.ScriptEditDialog(None, store, self.tmp, Script("old", "/old.sh"))
+            edit.name_entry.setText("a=b")
+            self.assertFalse(edit.ok_btn.isEnabled())
+            edit.name_entry.setText(" new ")
+            edit.path_entry.setText("~/a.sh")
+            self.assertTrue(edit.ok_btn.isEnabled())
+            QtCore.QTimer.singleShot(0, getattr(edit, close))
+            self.assertEqual(edit.run(), result)
+
+
+class ThemeTests(QtTest):
+    def test_palette_of_each_mode(self) -> None:
+        self.addCleanup(self.app.setPalette, self.app.palette())
+        self.addCleanup(self.app.setStyle, self.app.style().objectName())
+        manager = theme.ThemeManager(self.app)
+        manager._system_palette = theme.light_palette()
+        for mode, desktop_dark, dark in (("dark", False, True), ("light", True, False),
+                                         ("system", True, True), ("system", False, False)):
+            with self.subTest(mode=mode, desktop_dark=desktop_dark), \
+                    mock.patch.object(manager, "system_prefers_dark", return_value=desktop_dark):
+                manager.set_mode(mode)
+                self.assertEqual(theme.is_dark(self.app.palette()), dark)
 
 
 class MainWindowTests(QtTest):

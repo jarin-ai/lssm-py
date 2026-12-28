@@ -228,8 +228,8 @@ lssm/
   qt/theme.py       applies the light / dark / system theme to Qt
 tests/
   test_core.py      unit tests for the non-GUI core
-  test_qt.py        runs scripts in the real Qt window, without a display (skipped without Qt)
-  test_gtk.py       the real GTK main window, never shown (skipped without GTK 4 or a display)
+  test_qt.py        the real Qt windows, without a display (skipped without Qt)
+  test_gtk.py       the real GTK windows, never shown (skipped without GTK 4 or a display)
 ```
 
 Tests:
