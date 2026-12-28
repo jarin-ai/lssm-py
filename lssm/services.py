@@ -76,14 +76,19 @@ def _query(cmd: list[str]) -> str:
     """Output of a query command; raises OSError if it failed without giving any."""
     proc = _run(cmd)
     if proc.returncode != 0 and not proc.stdout.strip():
-        raise OSError(_first_line(proc))
+        raise OSError(_reason(proc))
     return proc.stdout
 
 
-def _first_line(proc: subprocess.CompletedProcess) -> str:
+# What systemctl may print before the error itself.
+_NOTICES = ("Warning: ", "Synchronizing state of ", "Executing: ")
+
+
+def _reason(proc: subprocess.CompletedProcess) -> str:
     """What a failed command reported, in one line."""
-    err = (proc.stderr or proc.stdout or "").strip()
-    return err.splitlines()[0] if err else f"exit code {proc.returncode}"
+    lines = (proc.stderr or proc.stdout or "").strip().splitlines()
+    errors = [line for line in lines if not line.startswith(_NOTICES)]
+    return next(iter(errors or lines), f"exit code {proc.returncode}")
 
 
 _UNIT_TYPE = re.compile(r"\.(service|socket|target|device|mount|automount|swap|timer|path|slice|scope)$")
@@ -279,7 +284,7 @@ def run_systemctl_action(action: str, service: str) -> ActionResult:
         if proc.returncode == 126:
             return ActionResult(False, "authentication dismissed", cancelled=True)
 
-    return ActionResult(False, _first_line(proc))
+    return ActionResult(False, _reason(proc))
 
 
 def past_tense(action: str) -> str:

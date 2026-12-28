@@ -382,6 +382,18 @@ class ActionTests(unittest.TestCase):
         self.assertFalse(res.ok)
         self.assertEqual(res.message, "boom")
 
+    def test_failure_skips_the_notices_before_the_error(self) -> None:
+        notices = ("Warning: The unit file, source configuration file or drop-ins of a.service changed on disk. "
+                   "Run 'systemctl daemon-reload' to reload units.\n",
+                   "Synchronizing state of a.service with SysV service script with /usr/lib/systemd/x.\n"
+                   "Executing: /usr/lib/systemd/x enable a\n")
+        for notice in notices:
+            for error, reason in (("Job for a.service failed.\nmore", "Job for a.service failed."),
+                                  ("", notice.splitlines()[0])):  # nothing better to show
+                with self.subTest(notice=notice, error=error), \
+                        mock.patch.object(services, "_run", return_value=completed(stderr=notice + error, rc=1)):
+                    self.assertEqual(services.run_systemctl_action("start", "a").message, reason)
+
     def test_pkexec_fallback(self) -> None:
         calls = []
 
