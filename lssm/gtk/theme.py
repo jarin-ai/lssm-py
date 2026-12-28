@@ -11,7 +11,7 @@ So:
   light sibling (``Adwaita-dark`` -> ``Adwaita``).
 * **system** - follow the session theme, and additionally honour the desktop's
   ``color-scheme`` setting from the XDG desktop portal (GNOME 42+, KDE, …),
-  which GTK 4 ignores on its own.
+  which GTK 4 ignores on its own: when it prefers dark, this is like **dark**.
 """
 
 from __future__ import annotations
@@ -68,13 +68,11 @@ class ThemeManager:
                 if light:
                     s.props.gtk_theme_name = light
                 s.props.gtk_application_prefer_dark_theme = False
-            elif self.mode == THEME_DARK:
+            elif self.mode == THEME_DARK or self.system_prefers_dark:
                 if not is_dark_name(session_theme) and not has_dark_variant(session_theme, self._dirs):
                     dark = dark_variant(session_theme, exists)
                     if dark:
                         s.props.gtk_theme_name = dark
-                s.props.gtk_application_prefer_dark_theme = True
-            elif self.system_prefers_dark:
                 s.props.gtk_application_prefer_dark_theme = True
         finally:
             self._applying = False

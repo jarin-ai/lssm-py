@@ -295,6 +295,7 @@ class ThemeTests(GtkTest):
         self.assertEqual(self.theme("Two-Dark", "light"), ("Two", False))
         self.assertEqual(self.theme("Two", "system"), ("Two", False))
         self.assertEqual(self.theme("One", "system", desktop_dark=True), ("One", True))
+        self.assertEqual(self.theme("Two", "system", desktop_dark=True), ("Two-Dark", True))
 
 
 if __name__ == "__main__":
