@@ -106,6 +106,15 @@ class ScriptRunTests(QtTest):
         self.assertEqual(self.finished, [(0, "")])
         self.assertEqual(log.read_text(), "finished\n")
 
+    def test_a_prompt_after_redirecting_everything_is_shown(self) -> None:
+        dialog = self.run_script("exec </dev/null >/dev/null 2>&1\nsleep 0.3\n"
+                                 "printf 'Password: ' >/dev/tty\nread -r x </dev/tty\n"
+                                 "echo \"got $x\" >/dev/tty\n")
+        self.wait(lambda: "Password: " in dialog.terminal.toPlainText())
+        dialog.terminal.write(b"hello\r")
+        self.wait(lambda: self.finished)
+        self.assertIn("got hello", dialog.terminal.toPlainText())
+
     def test_terminate_reports_at_once(self) -> None:
         dialog = self.run_script("sleep 60\n")
         pid = dialog.pid

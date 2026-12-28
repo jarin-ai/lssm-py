@@ -505,12 +505,17 @@ class PtyTerminal(QtWidgets.QPlainTextEdit):
     def _on_readable(self, *_a) -> None:
         if not self._read_available():
             # Only stop listening: a script that redirected all its output is still
-            # running, and closing the terminal would kill it with SIGHUP.
+            # running, and closing the terminal would kill it with SIGHUP.  It may also
+            # open the terminal again (sudo asks for the password there): see _check_exit.
             self._finish_output()
             self._notifier.setEnabled(False)
 
     def _check_exit(self) -> None:
-        if self._proc is None or self._proc.poll() is None:
+        if self._proc is None:
+            return
+        if self._proc.poll() is None:
+            if not self._notifier.isEnabled() and self._read_available():
+                self._notifier.setEnabled(True)
             return
         code = self._proc.returncode
         # Output written just before exiting.  Bounded: a background child
