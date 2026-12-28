@@ -1973,6 +1973,18 @@ class WindowLogicTests(TmpDirTest):
         win._on_view_switched()  # ignored while the window is built
         self.assertEqual(win.calls, [])
 
+    def test_late_refresh_does_not_describe_the_view_that_was_left(self) -> None:
+        win = self.win
+        win._on_view_switched()  # to Services; the refresh is still running
+        refresh_done = win._refresher.request.call_args.args[1]
+        win.current_view = "scripts"
+        win._on_view_switched()
+        refresh_done()
+        self.assertEqual(win.statuses[-1][0], "Scripts view active.")
+        win.current_view = "services"
+        refresh_done()
+        self.assertEqual(win.statuses[-1][0], "Services view active. Systemd cache refreshed.")
+
     def test_apply_query_repopulates_once(self) -> None:
         self.win._apply_query("ssh")
         self.win._apply_query("ssh")

@@ -138,10 +138,14 @@ class MainWindowLogic(ScriptsLogic):
             self.set_status("Scripts view active.")
         else:
             self.set_status("Refreshing systemd cache…", busy=True)
-            self.refresh_services(then=lambda: self.set_status("Services view active. Systemd cache refreshed."))
+            self.refresh_services(then=self._on_services_view_ready)
         self._update_actions()
         self._update_counts()
         self._defer(self._focus_current_list)
+
+    def _on_services_view_ready(self) -> None:
+        if self.current_view == "services":  # not left again during the refresh
+            self.set_status("Services view active. Systemd cache refreshed.")
 
     def _update_actions(self) -> None:
         """Enable the actions that fit the selection; label the state-dependent ones."""
