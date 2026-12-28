@@ -405,6 +405,7 @@ class PtyTerminal(QtWidgets.QPlainTextEdit):
     def __init__(self, parent: QtWidgets.QWidget | None = None) -> None:
         super().__init__(parent)
         self.setReadOnly(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled)  # off in a read-only widget
         self.setUndoRedoEnabled(False)
         self.setFont(fixed_font())
         self.setMaximumBlockCount(10000)
@@ -636,7 +637,16 @@ class PtyTerminal(QtWidgets.QPlainTextEdit):
         if seq is None:
             super().keyPressEvent(event)
             return
-        self.write(seq)
+        self._type(seq)
+
+    def inputMethodEvent(self, event: QtGui.QInputMethodEvent) -> None:
+        """Text composed from several keys, e.g. with a dead key."""
+        if event.commitString():
+            self._type(event.commitString().encode())
+        event.accept()
+
+    def _type(self, data: bytes) -> None:
+        self.write(data)
         bar = self.verticalScrollBar()
         bar.setValue(bar.maximum())
 

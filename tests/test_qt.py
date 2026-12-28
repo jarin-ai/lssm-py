@@ -17,7 +17,7 @@ from lssm.uicommon import SHORTCUTS, TERMINATED_NOTE
 
 try:
     from lssm.qt import dialogs
-    from lssm.qt.compat import Qt, QtWidgets
+    from lssm.qt.compat import Qt, QtGui, QtWidgets
     from lssm.qt.window import MainWindow
 except ImportError:
     dialogs = None
@@ -71,6 +71,18 @@ class ScriptRunTests(QtTest):
         self.assertFalse(dialog.running)
         self.assertEqual(dialog.windowTitle(), "Finished: a")
         self.assertEqual(dialog.result_bar.text(), "Script exited with code 3.")
+
+    def test_text_from_an_input_method_arrives(self) -> None:
+        dialog = self.run_script("echo ready; read -r x; echo \"got $x\"\n")
+        self.wait(lambda: "ready" in dialog.terminal.toPlainText())
+        self.assertTrue(dialog.terminal.testAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled))
+        event = QtGui.QInputMethodEvent()
+        event.setCommitString("ď")
+        self.app.sendEvent(dialog.terminal, event)
+        dialog.terminal.write(b"\r")
+        self.wait(lambda: self.finished)
+        self.assertIn("got ď", dialog.terminal.toPlainText())
+        self.app.sendEvent(dialog.terminal, event)  # ignored once the script has ended
 
     def test_a_large_paste_arrives_completely(self) -> None:
         dialog = self.run_script("stty -echo; echo ready; sleep 0.3; n=0\n"
