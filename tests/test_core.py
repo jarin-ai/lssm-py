@@ -1405,6 +1405,15 @@ class TerminalTextTests(unittest.TestCase):
         self.assertEqual(self.feed("\x1b]0;title\x07x", "\x1b]2;t\x1b\\y"), ([], "xy"))
         self.assertEqual(self.feed("\x1b(Bz"), ([], "z"))
 
+    def test_escape_always_starts_a_new_sequence(self) -> None:
+        self.assertEqual(self.feed("\x1b\x1b[31mred"), ([], "red"))
+        self.assertEqual(self.feed("\x1b[3\x1b[31mred"), ([], "red"))
+        self.assertEqual(self.feed("\x1b]0;unfinished\x1b[31mred"), ([], "red"))
+
+    def test_device_control_strings_dropped(self) -> None:
+        self.assertEqual(self.feed("a\x1bP1$r0m\x1b\\b"), ([], "ab"))
+        self.assertEqual(self.feed("a\x1bPtmux;\x1b\x1b]0;title\x07\x1b\\b"), ([], "ab"))  # one inside another
+
     def test_erase_line(self) -> None:
         self.assertEqual(self.feed("progress 10%\r\x1b[Kdone"), ([], "done"))
         self.assertEqual(self.feed("abcdef\x1b[3D\x1b[K"), ([], "abc"))

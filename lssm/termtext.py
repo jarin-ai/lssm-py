@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 
-_NORMAL, _ESC, _CSI, _OSC, _OSC_ESC, _CHARSET = range(6)
+_NORMAL, _ESC, _CSI, _STRING, _CHARSET = range(5)
 # Longer lines are broken here: the unfinished line is redrawn on every output,
 # which would freeze the window for a script that prints without line breaks.
 _MAX_COLS = 4096
@@ -75,7 +75,9 @@ class TerminalText:
             ch = text[i]
             i += 1
             state = self._state
-            if state == _NORMAL:
+            if ch == "\x1b":  # also ends an unfinished sequence, as in a terminal
+                self._state = _ESC
+            elif state == _NORMAL:
                 if ch == "\n":
                     done.append(self.line)
                     self.line, self.col = "", 0
@@ -85,17 +87,15 @@ class TerminalText:
                     self.col = max(0, self.col - 1)
                 elif ch == "\t" and self.col < _MAX_COLS:
                     self._put(" " * (_TAB - self.col % _TAB))
-                elif ch == "\x1b":
-                    self._state = _ESC
                 # other control characters (bell, ...) are ignored
             elif state == _ESC:
                 if ch == "[":
                     self._state, self._params = _CSI, ""
-                elif ch == "]":
-                    self._state = _OSC
+                elif ch in "]P":  # window title etc., device control
+                    self._state = _STRING
                 elif ch in "()*+":
                     self._state = _CHARSET
-                else:
+                else:  # among others "\\", which ends a string
                     self._state = _NORMAL
             elif state == _CSI:
                 if "@" <= ch <= "~":
@@ -103,11 +103,9 @@ class TerminalText:
                     self._state = _NORMAL
                 else:
                     self._params += ch
-            elif state == _OSC:
+            elif state == _STRING:
                 if ch == "\x07":
                     self._state = _NORMAL
-                elif ch == "\x1b":
-                    self._state = _OSC_ESC
-            else:  # _OSC_ESC (string terminator ESC \) or _CHARSET designator
+            else:  # _CHARSET designator
                 self._state = _NORMAL
         return done
