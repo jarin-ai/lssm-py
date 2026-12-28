@@ -947,7 +947,7 @@ class PrefsTests(TmpDirTest):
         p = resolve_paths(config=str(self.tmp / "cfg" / "svc.conf"))
         self.assertEqual(p.prefs_file, self.tmp / "cfg" / "lssm-gui.conf")
         p = resolve_paths()
-        self.assertEqual(p.prefs_file, p.config_dir / "lssm-gui.conf")
+        self.assertEqual(p.prefs_file, p.real_home / ".config" / "service_manager" / "lssm-gui.conf")
         self.assertEqual(p.prefs_file.parent, p.config_file.parent)
         self.assertEqual(p.prefs_file.parent, p.scripts_config_file.parent)
 

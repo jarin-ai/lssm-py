@@ -34,7 +34,6 @@ Examples:
 @dataclass(frozen=True)
 class Paths:
     real_home: Path
-    config_dir: Path
     config_file: Path
     scripts_config_file: Path
     log_file: Path
@@ -69,8 +68,7 @@ def resolve_paths(config: str | None = None,
         # The shell leaves the "~" of "--config=~/x" as it is.
         return Path(expand_home(path, home)).absolute()
 
-    config_dir = home / ".config" / "service_manager"
-    config_file = given(config) if config else config_dir / "services.conf"
+    config_file = given(config) if config else home / ".config" / "service_manager" / "services.conf"
 
     if scripts:
         scripts_file = given(scripts)
@@ -84,7 +82,6 @@ def resolve_paths(config: str | None = None,
 
     return Paths(
         real_home=home,
-        config_dir=config_dir,
         config_file=config_file,
         scripts_config_file=scripts_file,
         log_file=log_file,

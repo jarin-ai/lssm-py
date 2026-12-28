@@ -372,13 +372,11 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
             self.act[name].setShortcuts([sequence for key in keys for sequence in _key_sequences(key)])
 
         self.theme_group = QtGui.QActionGroup(self)
-        self.theme_actions: dict[str, QtGui.QAction] = {}
         for key, text in zip(THEMES, ("Follow &System", "&Light", "&Dark")):
             action = QtGui.QAction(text, self.theme_group)
             action.setCheckable(True)
             action.setChecked(key == prefs.theme)
             action.triggered.connect(lambda _c=False, k=key: self._on_theme_selected(k))
-            self.theme_actions[key] = action
 
         self.toolkit_group = QtGui.QActionGroup(self)
         for key in TOOLKITS:
