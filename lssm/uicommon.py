@@ -10,7 +10,7 @@ from typing import Callable
 from .audit import AuditLog
 from .scripts import Script, ScriptStore, invalid_entry_reason, invalid_path_reason
 from .services import NOT_FOUND, TRANSITIONAL_STATES, ActionResult, ServiceInfo, past_tense
-from .toolkits import INSTALL_HINTS, label
+from .toolkits import install_hint, label
 
 AUTO_REFRESH_SECONDS = 5
 FOLLOW_SECONDS = 2
@@ -168,7 +168,7 @@ def toolkit_change_message(selected: str, running: str, available: bool) -> tupl
     if selected == running:
         return f"Toolkit set back to {label(running)}; nothing changes.", "info"
     if not available:
-        return (f"{label(selected)} is not installed ({INSTALL_HINTS[selected]}); "
+        return (f"{label(selected)} is not installed ({install_hint(selected)}); "
                 f"{label(running)} stays in use until it is.", "warning")
     return (f"Toolkit set to {label(selected)}. Choose Restart Application in the main menu "
             "to switch.", "info")

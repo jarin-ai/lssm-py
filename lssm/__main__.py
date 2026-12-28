@@ -80,7 +80,7 @@ def main(argv: list[str] | None = None) -> int:
 def _start(argv: list[str] | None) -> int:
     from .config import parse_args
     from .prefs import load_prefs
-    from .toolkits import INSTALL_HINTS, TOOLKIT_QT, label, other
+    from .toolkits import TOOLKIT_QT, install_hint, label, other
 
     options = parse_args(argv)  # --help / errors exit here, before any toolkit is loaded
 
@@ -92,7 +92,7 @@ def _start(argv: list[str] | None) -> int:
         load, run = loaders.get(toolkit, (_load_gtk, _run_gtk))
         error = load()
         if error is not None:
-            errors.append(f"{error}.\nInstall it, e.g.: {INSTALL_HINTS[toolkit]}")
+            errors.append(f"{error}.\nInstall it, e.g.: {install_hint(toolkit)}")
             continue
         notice = None
         if toolkit != wanted:

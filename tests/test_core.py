@@ -969,6 +969,16 @@ class ToolkitTests(TmpDirTest):
         found.add("PySide6")
         self.assertTrue(toolkits.is_available("qt", find))
 
+    def test_install_hint_fits_the_distribution(self) -> None:
+        def hint(what: str, *installed: str) -> str:
+            with mock.patch("shutil.which", lambda name: f"/usr/bin/{name}" if name in installed else None):
+                return toolkits.install_hint(what)
+
+        self.assertEqual(hint("qt", "apt"), "sudo apt install python3-pyqt6")
+        self.assertEqual(hint("gtk", "dnf"), "sudo dnf install python3-gobject gtk4 vte291-gtk4")
+        self.assertEqual(hint(toolkits.VTE, "dnf"), "sudo dnf install vte291-gtk4")
+        self.assertEqual(hint(toolkits.VTE, "apt", "dnf"), "sudo apt install gir1.2-vte-3.91")
+
     def test_change_message(self) -> None:
         self.assertIn("Restart", toolkit_change_message("qt", "gtk", True)[0])
         self.assertEqual(toolkit_change_message("qt", "gtk", False)[1], "warning")

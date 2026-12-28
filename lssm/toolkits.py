@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import shutil
 from typing import Callable, Mapping
 
 TOOLKIT_GTK = "gtk"
@@ -19,10 +20,20 @@ LABELS = {TOOLKIT_GTK: "GTK", TOOLKIT_QT: "Qt"}
 # Qt 6 bindings, in order of preference (QT_API can move one to the front).
 QT_BINDINGS = ("PyQt6", "PySide6")
 
-INSTALL_HINTS = {
-    TOOLKIT_GTK: "sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-vte-3.91",
-    TOOLKIT_QT: "sudo apt install python3-pyqt6",
+VTE = "vte"
+# Packages to install: (Debian / Ubuntu, Fedora).
+_PACKAGES = {
+    TOOLKIT_GTK: ("python3-gi gir1.2-gtk-4.0 gir1.2-vte-3.91", "python3-gobject gtk4 vte291-gtk4"),
+    TOOLKIT_QT: ("python3-pyqt6", "python3-pyqt6"),
+    VTE: ("gir1.2-vte-3.91", "vte291-gtk4"),
 }
+
+
+def install_hint(what: str) -> str:
+    """Command that installs a toolkit or ``VTE`` on this distribution."""
+    debian, fedora = _PACKAGES[what]
+    use_dnf = shutil.which("dnf") and not shutil.which("apt")
+    return f"sudo dnf install {fedora}" if use_dnf else f"sudo apt install {debian}"
 
 
 def label(toolkit: str) -> str:

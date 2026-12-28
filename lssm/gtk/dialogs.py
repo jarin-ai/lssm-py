@@ -33,6 +33,7 @@ from ..prefs import JOURNAL_LINES_RANGE  # noqa: E402
 from ..runlogic import ScriptRunLogic  # noqa: E402
 from ..scripts import (ElevationError, Script, ScriptStore, invalid_entry_reason,  # noqa: E402
                        invalid_path_reason, normalize_path)
+from ..toolkits import VTE, install_hint  # noqa: E402
 from ..uicommon import (FOLLOW_SECONDS, STATUS_COLORS, classify_log_line,  # noqa: E402
                         exit_code_from_returncode, script_edit_hints)
 
@@ -543,7 +544,7 @@ class ScriptRunDialog(ScriptRunLogic):
         argv = super()._build_argv()
         if self.terminal is None and os.path.basename(argv[0]) == "sudo":
             # sudo needs a terminal to ask for the password.
-            raise ElevationError("running as administrator needs VTE (gir1.2-vte-3.91)")
+            raise ElevationError(f"running as administrator needs VTE ({install_hint(VTE)})")
         return argv
 
     def _spawn(self, argv: list[str]) -> str | None:
