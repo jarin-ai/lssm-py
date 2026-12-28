@@ -338,7 +338,7 @@ class ScriptEditDialog(ScriptEditLogic, QtWidgets.QDialog):
 # Pseudo-terminal widget
 # ---------------------------------------------------------------------------
 
-def _key_sequences() -> dict[int, bytes]:
+def _terminal_keys() -> dict[int, bytes]:
     k = Qt.Key
     table = {
         k.Key_Return: b"\r", k.Key_Enter: b"\r", k.Key_Backspace: b"\x7f", k.Key_Tab: b"\t",
@@ -380,7 +380,7 @@ class PtyTerminal(QtWidgets.QPlainTextEdit):
         self.setMaximumBlockCount(10000)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.document().setDocumentMargin(8)
-        self._keys = _key_sequences()
+        self._keys = _terminal_keys()
         self._fd: int | None = None
         self._proc: subprocess.Popen | None = None
         self._notifier: QtCore.QSocketNotifier | None = None

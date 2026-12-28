@@ -97,8 +97,8 @@ class Application(Gtk.Application):
         Gtk.StyleContext.add_provider_for_display(
             Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
-        for name, callback in (("quit", self._on_quit), ("restart", self._on_restart),
-                               ("shortcuts", self._on_shortcuts), ("about", self._on_about)):
+        for name, callback in (("quit", self._on_quit), ("restart", self.restart_app),
+                               ("shortcuts", self.show_shortcuts), ("about", self.show_about)):
             action = Gio.SimpleAction.new(name, None)
             action.connect("activate", callback)
             self.add_action(action)
@@ -124,7 +124,7 @@ class Application(Gtk.Application):
 
         window.confirm_close(quit_now, restarting=restart)
 
-    def _on_restart(self, *_a) -> None:
+    def restart_app(self, *_a) -> None:
         """Quit, then start again (see :func:`lssm.__main__.main`), e.g. with another toolkit."""
         self._on_quit(restart=True)
 
@@ -151,14 +151,14 @@ class Application(Gtk.Application):
         else:
             self.settings.update(toolkit=toolkit)
 
-    def _on_shortcuts(self, *_a) -> None:
+    def show_shortcuts(self, *_a) -> None:
         if self._shortcuts_window is None:  # one window: pressing F1 again raises it
             window = build_shortcuts_window(self.window)
             connect_window_closed(window, lambda: setattr(self, "_shortcuts_window", None))
             self._shortcuts_window = window
         self._shortcuts_window.present()
 
-    def _on_about(self, *_a) -> None:
+    def show_about(self, *_a) -> None:
         paths = self.options.paths
         about = Gtk.AboutDialog(
             transient_for=self.window, modal=True,

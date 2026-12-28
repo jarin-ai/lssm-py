@@ -19,6 +19,7 @@ from ..uicommon import (AUTO_REFRESH_SECONDS, C_ACCENT, C_ERROR, UNIT_COLORS,  #
                         active_color, audit_note, metric_texts, plain_key_action)
 from ..windowlogic import MainWindowLogic, service_buttons  # noqa: E402
 from . import dialogs  # noqa: E402
+from .dialogs import esc  # noqa: E402
 from .listview import CellUpdate, ListRow, ListView, text_cell  # noqa: E402
 
 STATUS_ICONS = {
@@ -78,7 +79,7 @@ def _set_label_markup(label: Gtk.Label, markup: str) -> None:
 class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
     TextViewer = dialogs.TextViewerDialog
     ScriptRunner = dialogs.ScriptRunDialog
-    markup_escape = staticmethod(GLib.markup_escape_text)
+    markup_escape = staticmethod(esc)
     _run_in_thread = staticmethod(dialogs.run_in_thread)
 
     def __init__(self, app: Gtk.Application, options: Options, settings: PrefsStore,
@@ -430,8 +431,7 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
                 attrs += f' alpha="{alpha}%"'
         if bold:
             attrs += ' weight="bold"'
-        esc = GLib.markup_escape_text(text)
-        label.set_markup(f"<span{attrs}>{esc}</span>" if attrs else esc)
+        label.set_markup(f"<span{attrs}>{esc(text)}</span>" if attrs else esc(text))
 
     def _cell_name(self, label: Gtk.Label, row: ListRow, selected: bool) -> None:
         if row.separator:
@@ -485,14 +485,13 @@ class MainWindow(MainWindowLogic, Gtk.ApplicationWindow):
         image.set_from_icon_name("utilities-terminal-symbolic" if row.exists else "dialog-warning-symbolic")
 
     def _cell_script_name(self, label: Gtk.Label, row: ListRow, _selected: bool) -> None:
-        label.set_markup(f"<b>{GLib.markup_escape_text(row.name)}</b>")
+        label.set_markup(f"<b>{esc(row.name)}</b>")
 
     def _cell_script_path(self, label: Gtk.Label, row: ListRow, _selected: bool) -> None:
-        esc = GLib.markup_escape_text(row.path)
         if row.exists:
-            label.set_markup(f'<span alpha="70%">{esc}</span>')
+            label.set_markup(f'<span alpha="70%">{esc(row.path)}</span>')
         else:
-            label.set_markup(f'<span foreground="{C_ERROR}">{esc}  (missing)</span>')
+            label.set_markup(f'<span foreground="{C_ERROR}">{esc(row.path)}  (missing)</span>')
 
     # ------------------------------------------------------------------
     # Status bar

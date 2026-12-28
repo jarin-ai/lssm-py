@@ -70,8 +70,8 @@ def _view_dim(view: QtWidgets.QWidget, alpha: float) -> QtGui.QColor:
 
 class ServiceModel(QtCore.QAbstractTableModel):
     HEADERS = ("", "Service", "State", "Startup", "CPU", "Memory", "PID", "Description")
-    C_PIN, C_NAME, C_STATE, C_UNIT, C_CPU, C_MEM, C_PID, C_DESC = range(8)
-    NUMERIC = (C_CPU, C_MEM, C_PID)
+    COL_PIN, COL_NAME, COL_STATE, COL_UNIT, COL_CPU, COL_MEM, COL_PID, COL_DESC = range(8)
+    NUMERIC = (COL_CPU, COL_MEM, COL_PID)
     DIVIDER = "▲ pinned · systemctl ▼"
 
     def __init__(self, win: "MainWindow") -> None:
@@ -117,7 +117,7 @@ class ServiceModel(QtCore.QAbstractTableModel):
         name = self.rows[index.row()]
         view = self.win.svc_view
         if name is None:
-            if col != self.C_PIN:  # the divider row spans all columns from the first one
+            if col != self.COL_PIN:  # the divider row spans all columns from the first one
                 return None
             if role == R_DISPLAY:
                 return self.DIVIDER
@@ -136,48 +136,48 @@ class ServiceModel(QtCore.QAbstractTableModel):
         pinned = services.is_pinned(name)
         busy = name in self.win.busy
         if role == R_DISPLAY:
-            if col == self.C_PIN:
+            if col == self.COL_PIN:
                 return None
-            if col == self.C_NAME:
+            if col == self.COL_NAME:
                 return name
-            if col == self.C_STATE:
+            if col == self.COL_STATE:
                 if busy:
                     return "◌ working…"
                 return f"{'●' if active_color(info.active) else '○'} {info.active}"
-            if col == self.C_UNIT:
+            if col == self.COL_UNIT:
                 return info.unit
-            if col == self.C_DESC:
+            if col == self.COL_DESC:
                 return info.description
             return metric_texts(info)[self.NUMERIC.index(col)]
         if role == R_DECORATION:
-            return self.pin_icon if col == self.C_PIN and pinned else None
+            return self.pin_icon if col == self.COL_PIN and pinned else None
         if role == R_FOREGROUND:
-            if col == self.C_NAME and pinned:
+            if col == self.COL_NAME and pinned:
                 return QtGui.QColor(C_ACCENT)
-            if col == self.C_STATE:
+            if col == self.COL_STATE:
                 color = None if busy else active_color(info.active)
                 return QtGui.QColor(color) if color else _view_dim(view, 0.55)
-            if col == self.C_UNIT:
+            if col == self.COL_UNIT:
                 color = UNIT_COLORS.get(info.unit)
                 return QtGui.QColor(color) if color else _view_dim(view, 0.55)
-            if col == self.C_DESC:
+            if col == self.COL_DESC:
                 return _view_dim(view, 0.7)
             return None
         if role == R_FONT:
-            if (col == self.C_NAME and pinned) or (col == self.C_STATE and not busy
+            if (col == self.COL_NAME and pinned) or (col == self.COL_STATE and not busy
                                                     and info.active == "failed"):
                 return _bold(view.font())
             return None
         if role == R_ALIGN and col in self.NUMERIC:
             return ALIGN_RIGHT
-        if role == R_TOOLTIP and col in (self.C_NAME, self.C_DESC):
+        if role == R_TOOLTIP and col in (self.COL_NAME, self.COL_DESC):
             return f"{name}{unit_suffix(name)}\n{info.description}"
         return None
 
 
 class ScriptModel(QtCore.QAbstractTableModel):
     HEADERS = ("", "Script", "Path")
-    C_ICON, C_NAME, C_PATH = range(3)
+    COL_ICON, COL_NAME, COL_PATH = range(3)
 
     def __init__(self, win: "MainWindow") -> None:
         super().__init__(win)
@@ -212,17 +212,17 @@ class ScriptModel(QtCore.QAbstractTableModel):
         script, exists = self.rows[index.row()]
         view = self.win.scr_view
         if role == R_DISPLAY:
-            if col == self.C_NAME:
+            if col == self.COL_NAME:
                 return script.name
-            if col == self.C_PATH:
+            if col == self.COL_PATH:
                 return script.path if exists else f"{script.path}  (missing)"
-        elif role == R_DECORATION and col == self.C_ICON:
+        elif role == R_DECORATION and col == self.COL_ICON:
             return self.ok_icon if exists else self.missing_icon
-        elif role == R_FOREGROUND and col == self.C_PATH:
+        elif role == R_FOREGROUND and col == self.COL_PATH:
             return _view_dim(view, 0.7) if exists else QtGui.QColor(C_ERROR)
-        elif role == R_FONT and col == self.C_NAME:
+        elif role == R_FONT and col == self.COL_NAME:
             return _bold(view.font())
-        elif role == R_TOOLTIP and col in (self.C_NAME, self.C_PATH):
+        elif role == R_TOOLTIP and col in (self.COL_NAME, self.COL_PATH):
             return script.path
         return None
 
@@ -366,7 +366,7 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
             "shortcuts": a("&Keyboard Shortcuts", self.show_shortcuts),
             "about": a("&About", self.show_about),
             "quit": a("&Quit", self.close),
-            "restart-app": a("Restart &Application", self.restart_app),
+            "restart": a("Restart &Application", self.restart_app),
             "show-resources": a("Show &Resource Columns", self._set_resource_columns,
                                 checkable=True, checked=prefs.show_resources),
             "auto-refresh": a(f"&Auto-refresh every {AUTO_REFRESH_SECONDS} s", self._set_auto_refresh,
@@ -556,7 +556,7 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         menu.addSection("Toolkit (applies after restart)")
         for action in self.toolkit_group.actions():
             menu.addAction(action)
-        menu.addAction(self.act["restart-app"])
+        menu.addAction(self.act["restart"])
         menu.addSeparator()
         menu.addAction(self.act["open-config-dir"])
         menu.addAction(self.act["clear-config"])
@@ -578,10 +578,10 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         view.installEventFilter(self)
         header = view.header()
         header.setStretchLastSection(True)
-        header.setSectionResizeMode(ServiceModel.C_PIN, QtWidgets.QHeaderView.ResizeMode.Fixed)
-        for col, width in ((ServiceModel.C_PIN, 28), (ServiceModel.C_NAME, 240),
-                           (ServiceModel.C_STATE, 120), (ServiceModel.C_UNIT, 90),
-                           (ServiceModel.C_CPU, 70), (ServiceModel.C_MEM, 90), (ServiceModel.C_PID, 70)):
+        header.setSectionResizeMode(ServiceModel.COL_PIN, QtWidgets.QHeaderView.ResizeMode.Fixed)
+        for col, width in ((ServiceModel.COL_PIN, 28), (ServiceModel.COL_NAME, 240),
+                           (ServiceModel.COL_STATE, 120), (ServiceModel.COL_UNIT, 90),
+                           (ServiceModel.COL_CPU, 70), (ServiceModel.COL_MEM, 90), (ServiceModel.COL_PID, 70)):
             header.resizeSection(col, width)
 
         # Loading / list / empty states.
@@ -664,9 +664,9 @@ class MainWindow(MainWindowLogic, QtWidgets.QMainWindow):
         view.installEventFilter(self)
         header = view.header()
         header.setStretchLastSection(True)
-        header.setSectionResizeMode(ScriptModel.C_ICON, QtWidgets.QHeaderView.ResizeMode.Fixed)
-        header.resizeSection(ScriptModel.C_ICON, 28)
-        header.resizeSection(ScriptModel.C_NAME, 220)
+        header.setSectionResizeMode(ScriptModel.COL_ICON, QtWidgets.QHeaderView.ResizeMode.Fixed)
+        header.resizeSection(ScriptModel.COL_ICON, 28)
+        header.resizeSection(ScriptModel.COL_NAME, 220)
 
         add_btn = QtWidgets.QPushButton("&Add Script…")
         add_btn.setDefault(True)

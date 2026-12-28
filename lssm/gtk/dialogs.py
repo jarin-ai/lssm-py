@@ -37,6 +37,8 @@ from ..toolkits import VTE, install_hint  # noqa: E402
 from ..uicommon import (FOLLOW_SECONDS, STATUS_COLORS, classify_log_line,  # noqa: E402
                         exit_code_from_returncode)
 
+esc = GLib.markup_escape_text
+
 
 def connect_window_closed(window: Gtk.Window, callback: Callable[[], None]) -> None:
     """Call ``callback`` when ``window`` is closed or destroyed.
@@ -278,7 +280,7 @@ class TextViewerDialog(TextViewerLogic):
 class ScriptEditDialog(ScriptEditLogic):
     """Ask for a script name and a path; ``on_done`` gets ``(name, path)`` or ``None``."""
 
-    markup_escape = staticmethod(GLib.markup_escape_text)
+    markup_escape = staticmethod(esc)
 
     def __init__(self, parent: Gtk.Window, store: ScriptStore, home: Path,
                  script: Script | None, on_done: Callable[[tuple[str, str] | None], None]) -> None:
@@ -301,7 +303,7 @@ class ScriptEditDialog(ScriptEditLogic):
 
         intro = Gtk.Label(xalign=0, wrap=True)
         intro.set_markup("Register a shell script to run with <tt>bash</tt>.\n"
-                         f"<small>Config file: <tt>{GLib.markup_escape_text(str(store.config_file))}</tt></small>")
+                         f"<small>Config file: <tt>{esc(str(store.config_file))}</tt></small>")
         intro.add_css_class("dim-label")
         grid.attach(intro, 0, 0, 3, 1)
 
