@@ -98,11 +98,12 @@ def confirm(parent: QtWidgets.QWidget, title: str, body_html: str, accept_label:
     return accepted
 
 
-def dim_color(widget: QtWidgets.QWidget, alpha: float) -> str:
+def dim_color(widget: QtWidgets.QWidget, alpha: float,
+              text=QtGui.QPalette.ColorRole.WindowText, background=QtGui.QPalette.ColorRole.Window) -> str:
     """Text colour blended towards the background (like Pango's ``alpha``) as ``#rrggbb``."""
     pal = widget.palette()
-    fg = pal.color(QtGui.QPalette.ColorRole.WindowText)
-    bg = pal.color(QtGui.QPalette.ColorRole.Window)
+    fg = pal.color(text)
+    bg = pal.color(background)
     mix = [round(f * alpha + b * (1 - alpha)) for f, b in
            ((fg.red(), bg.red()), (fg.green(), bg.green()), (fg.blue(), bg.blue()))]
     return QtGui.QColor(*mix).name()

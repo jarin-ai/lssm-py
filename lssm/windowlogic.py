@@ -272,42 +272,28 @@ class MainWindowLogic(ScriptsLogic):
 
     def on_svc_pin_toggle(self) -> None:
         name = self.selected_service()
-        if not name:
-            return
-        if self.services.is_pinned(name):
-            self._svc_unpin(name)
-        else:
-            self._svc_pin(name)
+        if name:
+            self._set_pinned(name, not self.services.is_pinned(name))
 
     def _pin_selected(self) -> None:
         name = self.selected_service()
         if name:
-            self._svc_pin(name)
+            self._set_pinned(name, True)
 
     def _unpin_selected(self) -> None:
         name = self.selected_service()
         if name:
-            self._svc_unpin(name)
+            self._set_pinned(name, False)
 
-    def _svc_pin(self, name: str) -> None:
+    def _set_pinned(self, name: str, pinned: bool) -> None:
         try:
-            changed = self.services.pin(name)
+            changed = self.services.pin(name) if pinned else self.services.unpin(name)
         except OSError as exc:
             self.set_status(f"Error: cannot save {self.paths.config_file}: {exc}", "error")
             return
         self._populate_services()
         self._select_service(name)
-        self.set_status(*pin_result(name, changed))
-
-    def _svc_unpin(self, name: str) -> None:
-        try:
-            changed = self.services.unpin(name)
-        except OSError as exc:
-            self.set_status(f"Error: cannot save {self.paths.config_file}: {exc}", "error")
-            return
-        self._populate_services()
-        self._select_service(name)
-        self.set_status(*unpin_result(name, changed))
+        self.set_status(*(pin_result if pinned else unpin_result)(name, changed))
 
     def on_svc_logs(self) -> None:
         name = self.selected_service()

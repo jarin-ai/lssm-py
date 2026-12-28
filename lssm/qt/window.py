@@ -56,12 +56,8 @@ def _bold(font: QtGui.QFont) -> QtGui.QFont:
 
 def _view_dim(view: QtWidgets.QWidget, alpha: float) -> QtGui.QColor:
     """Text colour of a list blended towards its background."""
-    pal = view.palette()
-    fg = pal.color(QtGui.QPalette.ColorRole.Text)
-    bg = pal.color(QtGui.QPalette.ColorRole.Base)
-    return QtGui.QColor(round(fg.red() * alpha + bg.red() * (1 - alpha)),
-                        round(fg.green() * alpha + bg.green() * (1 - alpha)),
-                        round(fg.blue() * alpha + bg.blue() * (1 - alpha)))
+    role = QtGui.QPalette.ColorRole
+    return QtGui.QColor(dim_color(view, alpha, role.Text, role.Base))
 
 
 # ---------------------------------------------------------------------------
