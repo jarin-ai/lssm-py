@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 import shutil
 import signal
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -45,6 +46,10 @@ def normalize_path(path: str, home: Path) -> str:
         return path
 
 
+# How long a script may take to clean up after SIGTERM before it is killed.
+KILL_SECONDS = 5
+
+
 def terminate_process_group(pid: int) -> bool:
     """SIGTERM a script started as a session leader, with its process group.
 
@@ -60,6 +65,29 @@ def terminate_process_group(pid: int) -> bool:
             return True
         except OSError:
             return False
+
+
+def wait_for_exit(pid: int, seconds: float) -> bool:
+    """Whether our child process ``pid`` ends within ``seconds``; it is left to be reaped."""
+    end = time.monotonic() + seconds
+    while True:
+        try:
+            if os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None:
+                return True
+        except ChildProcessError:  # already reaped
+            return True
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.05)
+
+
+def kill_if_still_running(pid: int) -> None:
+    """SIGKILL the process group of ``pid`` if it does not end within ``KILL_SECONDS``."""
+    if not wait_for_exit(pid, KILL_SECONDS):
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except OSError:
+            pass
 
 
 class ElevationError(RuntimeError):

@@ -244,6 +244,7 @@ python3 -m unittest discover -s tests -t .
 - Removing a script from the list asks for confirmation. The script file itself is never deleted.
 - Service actions that are dismissed at the password prompt, or that you are not allowed to do, are logged with `RESULT="CANCELLED"` (systemctl reports both the same way). Actions still running when the app closes are logged with `RESULT="UNKNOWN"`.
 - Scripts can also be run as administrator (`sudo`). The run is logged as a normal `SCRIPT_RUN` entry with `(as root via sudo)` appended to `DETAILS`. Stop sends Ctrl+C to the terminal, because a normal user cannot signal the root-owned `sudo` process directly.
+- Stop first asks a script to quit (SIGTERM). A script that is still running 5 seconds later is killed, except one that runs as administrator.
 
 ## License
 

@@ -7,10 +7,12 @@
 from __future__ import annotations
 
 import os
+import threading
 from typing import Callable
 
-from .scripts import ElevationError, Script, build_run_argv, terminate_process_group
-from .uicommon import TERMINATED_NOTE, script_result_banner
+from .scripts import (ElevationError, Script, build_run_argv, kill_if_still_running, terminate_process_group,
+                      wait_for_exit)
+from .uicommon import MAY_RUN_NOTE, TERMINATED_NOTE, script_result_banner
 
 
 class ScriptRunLogic:
@@ -97,15 +99,21 @@ class ScriptRunLogic:
         if self.pid is not None:
             self._signal_stop(self.pid)
 
-    def _signal_stop(self, pid: int) -> None:
-        if not terminate_process_group(pid):
-            # sudo runs as root, so a normal user may not signal it (EPERM).  Type
-            # Ctrl+C instead: sudo relays SIGINT to the script, and it also
-            # cancels a pending password prompt.
-            self._interrupt()
+    def _signal_stop(self, pid: int) -> bool:
+        """Ask the script to stop; False if it cannot be killed should it ignore that."""
+        if terminate_process_group(pid):
+            # Not a daemon thread: the app waits for it, so closing cannot leave the script running.
+            threading.Thread(target=kill_if_still_running, args=(pid,)).start()
+            return True
+        # sudo runs as root, so a normal user may not signal it (EPERM).  Type
+        # Ctrl+C instead: sudo relays SIGINT to the script, and it also
+        # cancels a pending password prompt.
+        self._interrupt()
+        return False
 
     def terminate(self) -> None:
         """Stop the script and report it now (used when the window or app closes)."""
         if self.running:
-            self.stop()
-            self._finish(None, TERMINATED_NOTE)
+            pid, self._stop_requested = self.pid, True
+            ends = pid is None or self._signal_stop(pid) or wait_for_exit(pid, 0.5)
+            self._finish(None, TERMINATED_NOTE if ends else MAY_RUN_NOTE)

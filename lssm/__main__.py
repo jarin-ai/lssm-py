@@ -53,12 +53,16 @@ def _run_qt(options, notice: str | None) -> int:
 def _restart(argv: list[str] | None) -> None:
     """Replace this process with a new run of the app (same options, saved toolkit)."""
     import os
+    import threading
 
     from .toolkits import restart_command
 
     args = sys.argv[1:] if argv is None else argv
     command = restart_command(sys.argv[0], args, sys.executable, getattr(sys, "frozen", False),
                               no_user_site=bool(sys.flags.no_user_site))
+    for thread in threading.enumerate():  # those that make sure stopped scripts end
+        if thread is not threading.current_thread() and not thread.daemon:
+            thread.join()
     sys.stdout.flush()
     sys.stderr.flush()
     os.execv(command[0], command)

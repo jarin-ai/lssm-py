@@ -15,16 +15,17 @@ from pathlib import Path
 from unittest import mock
 
 from lssm import __main__ as entry
-from lssm import fsutil, prefs, services, toolkits
+from lssm import fsutil, prefs, scripts, services, toolkits
 from lssm.audit import AuditLog
 from lssm.config import build_parser, parse_args, resolve_paths
 from lssm.refresh import ServiceRefresher
+from lssm.runlogic import ScriptRunLogic
 from lssm.scripts import (ElevationError, Script, ScriptStore, build_run_argv, invalid_entry_reason,
                           invalid_name_reason, invalid_path_reason, normalize_path, parse_scripts,
                           terminate_process_group)
 from lssm.services import ActionResult, ServiceInfo, ServiceStore, parse_show_output, past_tense
 from lssm.termtext import TerminalText
-from lssm.uicommon import (SHORTCUTS, TERMINATED_NOTE, accel_label, accelerators, audit_note, classify_log_line,
+from lssm.uicommon import (MAY_RUN_NOTE, SHORTCUTS, TERMINATED_NOTE, accel_label, accelerators, audit_note, classify_log_line,
                            metric_texts, plain_key_action, script_edit_hints,
                            script_result_banner, script_result_status, scripts_count_text, scripts_empty_text,
                            service_action_cancelled, service_action_question, service_action_result,
@@ -682,6 +683,70 @@ class TerminateTests(unittest.TestCase):
         with mock.patch("os.killpg", side_effect=PermissionError), \
                 mock.patch("os.kill", side_effect=PermissionError):
             self.assertFalse(terminate_process_group(42))
+
+
+class FakeRun(ScriptRunLogic):
+    """A run window without widgets, for the process ``pid``."""
+
+    def __init__(self, pid: int | None) -> None:
+        self.finished: list = []
+        self._init_run(Script("a", "/a.sh"), lambda _s, code, note, _a: self.finished.append((code, note)),
+                       None, False)
+        self.pid, self.running, self.interrupts = pid, True, 0
+
+    def _interrupt(self) -> None:
+        self.interrupts += 1
+
+    def _show_running(self) -> None:
+        pass
+
+    def _show_title(self, text: str) -> None:
+        pass
+
+    def _show_result(self, text: str, kind: str) -> None:
+        pass
+
+
+class StopTests(unittest.TestCase):
+    def start(self, script: str) -> subprocess.Popen:
+        proc = subprocess.Popen(["bash", "-c", script + "\necho ready\nfor i in {1..100}; do sleep 0.1; done"],
+                                stdout=subprocess.PIPE, start_new_session=True, text=True)
+        self.addCleanup(proc.stdout.close)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        self.assertEqual(proc.stdout.readline(), "ready\n")
+        return proc
+
+    def test_a_script_that_ignores_stop_is_killed(self) -> None:
+        with mock.patch.object(scripts, "KILL_SECONDS", 0.2):
+            for stop in (ScriptRunLogic.stop, ScriptRunLogic.terminate):
+                proc = self.start("trap '' TERM HUP")
+                stop(FakeRun(proc.pid))
+                self.assertEqual(proc.wait(timeout=5), -signal.SIGKILL)
+
+    def test_a_script_may_clean_up_after_stop(self) -> None:
+        proc = self.start("trap 'sleep 0.3; exit 7' TERM")
+        FakeRun(proc.pid).stop()
+        self.assertEqual(proc.wait(timeout=5), 7)
+
+    def test_a_root_script_is_not_reported_as_terminated_while_it_runs(self) -> None:
+        with mock.patch("lssm.runlogic.terminate_process_group", return_value=False):  # EPERM
+            run = FakeRun(self.start("").pid)
+            run.terminate()
+            self.assertEqual((run.interrupts, run.finished), (1, [(None, MAY_RUN_NOTE)]))
+            proc = self.start("")
+            run = FakeRun(proc.pid)
+            run._interrupt = proc.kill  # Ctrl+C works, e.g. at the password prompt
+            run.terminate()
+            self.assertEqual(run.finished, [(None, TERMINATED_NOTE)])
+
+    def test_a_restart_waits_until_scripts_are_killed(self) -> None:
+        with mock.patch.object(scripts, "KILL_SECONDS", 0.2):
+            proc = self.start("trap '' TERM HUP")
+            FakeRun(proc.pid).terminate()
+            with mock.patch("os.execv"):
+                entry._restart([])
+        self.assertEqual(proc.wait(timeout=1), -signal.SIGKILL)
 
 
 class RunArgvTests(unittest.TestCase):

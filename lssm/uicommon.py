@@ -29,6 +29,7 @@ UNIT_COLORS = {"enabled": C_SUCCESS, "masked": C_ERROR, NOT_FOUND: C_ERROR, "sta
 STATUS_COLORS = {"success": "#26a269", "warning": "#c88800", "error": "#e01b24"}
 
 TERMINATED_NOTE = "terminated by user"
+MAY_RUN_NOTE = "asked to stop, but may still be running as root"
 
 # Keyboard shortcuts: (section title, [(accelerators in GTK syntax, description, action)]).
 # The help and the key bindings of both frontends are made from this table; the
