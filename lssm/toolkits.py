@@ -86,11 +86,13 @@ def _is_toolkit_option(arg: str) -> bool:
     return len(name) >= 3 and "--toolkit".startswith(name)
 
 
-def restart_command(argv0: str, args: list[str], executable: str, frozen: bool = False) -> list[str]:
+def restart_command(argv0: str, args: list[str], executable: str, frozen: bool = False,
+                    no_user_site: bool = False) -> list[str]:
     """Command line that starts the app again with the same options.
 
     ``--toolkit`` is left out, so the restarted app uses the saved Toolkit
-    setting: that is what a restart from the menu is for.
+    setting: that is what a restart from the menu is for.  With
+    ``no_user_site`` packages in ``~/.local`` stay ignored (``python3 -s``).
     """
     kept: list[str] = []
     skip_value = False
@@ -103,6 +105,7 @@ def restart_command(argv0: str, args: list[str], executable: str, frozen: bool =
             kept.append(arg)
     if frozen:  # a bundled executable: it is the program itself
         return [executable, *kept]
+    python = [executable, "-s"] if no_user_site else [executable]
     if os.path.basename(argv0) == "__main__.py":  # started as ``python3 -m lssm``
-        return [executable, "-m", __package__ or "lssm", *kept]
-    return [executable, argv0, *kept]
+        return [*python, "-m", __package__ or "lssm", *kept]
+    return [*python, argv0, *kept]

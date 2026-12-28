@@ -57,7 +57,8 @@ def _restart(argv: list[str] | None) -> None:
     from .toolkits import restart_command
 
     args = sys.argv[1:] if argv is None else argv
-    command = restart_command(sys.argv[0], args, sys.executable, getattr(sys, "frozen", False))
+    command = restart_command(sys.argv[0], args, sys.executable, getattr(sys, "frozen", False),
+                              no_user_site=bool(sys.flags.no_user_site))
     sys.stdout.flush()
     sys.stderr.flush()
     os.execv(command[0], command)

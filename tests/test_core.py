@@ -6,6 +6,7 @@ import html
 import os
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -913,6 +914,18 @@ class ToolkitTests(TmpDirTest):
                          ["/usr/bin/python3", "-m", "lssm"])
         self.assertEqual(cmd("lssm-gui", ["--log", "/l"], "/opt/lssm-gui", frozen=True),
                          ["/opt/lssm-gui", "--log", "/l"])
+
+    def test_restart_keeps_ignoring_the_users_packages(self) -> None:
+        for no_user_site, options in ((1, ["-s"]), (0, [])):
+            with (mock.patch.object(sys, "flags", mock.Mock(no_user_site=no_user_site)),
+                  mock.patch.object(sys, "argv", ["/usr/bin/lssm-gui"]),
+                  mock.patch.object(os, "execv") as execv):
+                entry._restart(["--no-log"])
+            self.assertEqual(execv.call_args.args[1],
+                             [sys.executable, *options, "/usr/bin/lssm-gui", "--no-log"])
+        # A bundled executable does not take Python's options.
+        self.assertEqual(toolkits.restart_command("lssm-gui", [], "/opt/lssm-gui", frozen=True, no_user_site=True),
+                         ["/opt/lssm-gui"])
 
     def test_main_restarts_only_when_asked(self) -> None:
         with mock.patch.object(entry, "_restart") as restart:
