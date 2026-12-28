@@ -58,7 +58,7 @@ class ConfigTests(TmpDirTest):
         self.assertEqual(p.scripts_config_file, self.tmp / "scripts.conf")
 
     def test_home_of_the_user_who_runs_the_app(self) -> None:
-        homes = {"me": "/home/me", 1000: "/home/me", 0: "/root"}
+        homes = {"me": "/home/me", "other": "/home/other", 1000: "/home/me", 0: "/root"}
         find = lambda user: mock.Mock(pw_dir=homes[user])  # noqa: E731
 
         def home(uid: int, **env: str) -> str:
@@ -69,6 +69,7 @@ class ConfigTests(TmpDirTest):
         self.assertEqual(home(1000, USER="me"), "/home/me")
         self.assertEqual(home(0, SUDO_USER="me", USER="root"), "/home/me")
         self.assertEqual(home(0, USER="me"), "/root")  # "su" keeps USER
+        self.assertEqual(home(1000, SUDO_USER="other"), "/home/me")  # sudo -u me
         self.assertEqual(home(0, SUDO_USER="gone", HOME="/fallback"), "/fallback")
 
     def test_relative_paths_become_absolute(self) -> None:
@@ -77,6 +78,13 @@ class ConfigTests(TmpDirTest):
         self.assertEqual((p.config_file, p.log_file, p.scripts_config_file),
                          (here / "a.conf", here / "a.log", here / "s.conf"))
         self.assertEqual(p.prefs_file.parent, here)
+
+    def test_home_in_a_path_argument(self) -> None:
+        with mock.patch("lssm.config._real_home", return_value=Path("/home/me")):
+            p = resolve_paths(config="~/a.conf", log="~/a.log", scripts="~/s.conf")
+            self.assertEqual((p.config_file, p.log_file, p.scripts_config_file),
+                             (Path("/home/me/a.conf"), Path("/home/me/a.log"), Path("/home/me/s.conf")))
+            self.assertEqual(resolve_paths(config="~a").config_file, Path.cwd() / "~a")  # a file name
 
     def test_help_lists_every_shortcut(self) -> None:
         text = build_parser().format_help()

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import APP_NAME, __version__
 from .prefs import PREFS_FILENAME
+from .scripts import expand_home
 from .toolkits import TOOLKITS
 from .uicommon import shortcuts_text
 
@@ -50,9 +51,10 @@ class Options:
 def _real_home() -> Path:
     """Home directory of the invoking user (honours ``sudo``)."""
     # Not $USER: "su" to root keeps it, and root's files would end up in that user's home.
-    user = os.environ.get("SUDO_USER")
+    uid = os.getuid()
+    user = os.environ.get("SUDO_USER") if uid == 0 else None  # "sudo -u bob" sets it, too
     try:
-        home = (pwd.getpwnam(user) if user else pwd.getpwuid(os.getuid())).pw_dir
+        home = (pwd.getpwnam(user) if user else pwd.getpwuid(uid)).pw_dir
     except KeyError:
         home = ""
     return Path(home or os.path.expanduser("~"))
@@ -62,18 +64,23 @@ def resolve_paths(config: str | None = None,
                   log: str | None = None,
                   scripts: str | None = None) -> Paths:
     home = _real_home()
+
+    def given(path: str) -> Path:
+        # The shell leaves the "~" of "--config=~/x" as it is.
+        return Path(expand_home(path, home)).absolute()
+
     config_dir = home / ".config" / "service_manager"
-    config_file = Path(config).absolute() if config else config_dir / "services.conf"
+    config_file = given(config) if config else config_dir / "services.conf"
 
     if scripts:
-        scripts_file = Path(scripts).absolute()
+        scripts_file = given(scripts)
         if scripts_file.is_dir():
             scripts_file = scripts_file / "scripts.conf"
     else:
         # Default scripts.conf lives next to the (possibly overridden) services.conf.
         scripts_file = config_file.parent / "scripts.conf"
 
-    log_file = Path(log).absolute() if log else home / ".local" / "share" / "service_manager" / "service_manager.log"
+    log_file = given(log) if log else home / ".local" / "share" / "service_manager" / "service_manager.log"
 
     return Paths(
         real_home=home,

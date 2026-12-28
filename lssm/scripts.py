@@ -26,15 +26,17 @@ class Script:
         return os.path.isfile(self.path)
 
 
+def expand_home(path: str, home: Path) -> str:
+    """``path`` with a leading ``~`` replaced by ``home``, the real user's (``$HOME`` is root's under ``sudo``)."""
+    return str(home) + path[1:] if path == "~" or path.startswith("~/") else path
+
+
 def absolute_path(path: str, home: Path) -> str:
     """``path`` with a leading ``~`` expanded, and taken relative to ``home`` if it is relative.
 
-    ``home`` is the real user's (``$HOME`` is root's under ``sudo``).  The working directory
-    is not used: it is arbitrary when the app is started from a menu.
+    The working directory is not used: it is arbitrary when the app is started from a menu.
     """
-    if path == "~" or path.startswith("~/"):
-        return str(home) + path[1:]
-    return os.path.join(str(home), path)  # an absolute path stays as it is
+    return os.path.join(str(home), expand_home(path, home))  # an absolute path stays as it is
 
 
 def normalize_path(path: str, home: Path) -> str:
